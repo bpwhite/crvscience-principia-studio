@@ -2,7 +2,10 @@
 
 //! Headless Multithreaded CLI (`clap` v4.5) supporting `list`, `run`, `bench`, `digest`, `--skip-hub`, and SVG/OBJ/JSON/CSV Exports.
 
-use crate::digest::{build_cross_domain_digest, digest_to_csv, digest_to_json};
+use crate::digest::{
+    build_cross_domain_digest, digest_to_csv, digest_to_json, run_module_scaling_benchmark,
+    scaling_report_to_csv, scaling_report_to_json,
+};
 use crate::render3d::{export_report_svg, export_scene3d_obj};
 use crate::{execute_module, DomainCategory, ExplorerParams, ModuleId};
 use clap::{Parser, Subcommand};
@@ -94,6 +97,12 @@ pub enum CliAction {
         /// Maximum thread count to test
         #[arg(long, default_value_t = 8)]
         max_threads: usize,
+        /// Optional JSON output path for scaling benchmark telemetry
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+        /// Optional RFC 4180 CSV output path for scaling benchmark telemetry
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
     },
     /// Generate reproducible cross-domain verification & benchmark digest (JSON / CSV)
     Digest {
@@ -202,31 +211,33 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
         CliAction::Bench {
             module,
             max_threads,
+            export_json,
+            export_csv,
         } => {
             let mod_id = ModuleId::from_code(&module)
                 .ok_or_else(|| format!("Unknown module code '{module}'."))?;
+            let report = run_module_scaling_benchmark(mod_id, max_threads);
             println!(
                 "Benchmarking Multithreaded Scaling for {} (1..={} threads):",
-                mod_id, max_threads
+                mod_id, report.max_threads
             );
-            let mut base_ms = 0.0f64;
-            let mut t = 1usize;
-            while t <= max_threads.max(1) {
-                let mut p = ExplorerParams::default_for(mod_id);
-                p.threads = t;
-                let rep = execute_module(&p);
-                if t == 1 {
-                    base_ms = rep.elapsed_ms.max(0.01);
-                }
-                let speedup = base_ms / rep.elapsed_ms.max(0.01);
+            for r in &report.rows {
                 println!(
-                    "  threads = {:>2} -> {:>8.2} ms  (speedup = {:.2}x) | {}",
-                    t, rep.elapsed_ms, speedup, rep.headline
+                    "  threads = {:>2} -> {:>8.2} ms  (speedup = {:.2}x | efficiency = {:>5.1}%)",
+                    r.threads, r.elapsed_ms, r.speedup, r.parallel_efficiency_pct
                 );
-                if t == max_threads {
-                    break;
-                }
-                t = (t * 2).min(max_threads);
+            }
+            if let Some(json_path) = export_json {
+                let json = scaling_report_to_json(&report)?;
+                fs::write(&json_path, json)
+                    .map_err(|e| format!("Failed writing scaling JSON to {:?}: {e}", json_path))?;
+                println!("  [Saved Scaling JSON] {:?}", json_path);
+            }
+            if let Some(csv_path) = export_csv {
+                let csv = scaling_report_to_csv(&report);
+                fs::write(&csv_path, csv)
+                    .map_err(|e| format!("Failed writing scaling CSV to {:?}: {e}", csv_path))?;
+                println!("  [Saved Scaling CSV] {:?}", csv_path);
             }
             Ok(())
         }

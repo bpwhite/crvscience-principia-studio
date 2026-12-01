@@ -351,6 +351,122 @@ pub fn digest_to_csv(digest: &CrossDomainDigest) -> String {
     lines.join("\n") + "\n"
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScalingBenchmarkRow {
+    pub threads: usize,
+    pub elapsed_ms: f64,
+    pub speedup: f64,
+    pub parallel_efficiency_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleScalingReport {
+    pub schema_version: String,
+    pub module_code: String,
+    pub module_name: String,
+    pub domain: String,
+    pub max_threads: usize,
+    pub rows: Vec<ScalingBenchmarkRow>,
+}
+
+/// Benchmarks `module` across `1, 2, 4, ..., max_threads` Rayon worker threads and computes
+/// wall-clock latency, speedup relative to 1 thread, and parallel efficiency (%).
+pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> ModuleScalingReport {
+    let max_t = max_threads.clamp(1, 128);
+    let mut rows = Vec::new();
+    let mut base_ms = 0.01_f64;
+    let mut t = 1_usize;
+    while t <= max_t {
+        let mut p = ExplorerParams::default_for(module);
+        p.threads = t;
+        let rep = execute_module(&p);
+        if t == 1 {
+            base_ms = rep.elapsed_ms.max(0.01);
+        }
+        let elapsed = rep.elapsed_ms.max(0.01);
+        let speedup = base_ms / elapsed;
+        let efficiency = (speedup / (t as f64)) * 100.0;
+        rows.push(ScalingBenchmarkRow {
+            threads: t,
+            elapsed_ms: rep.elapsed_ms,
+            speedup,
+            parallel_efficiency_pct: efficiency,
+        });
+        if t == max_t {
+            break;
+        }
+        t = (t * 2).min(max_t);
+    }
+
+    ModuleScalingReport {
+        schema_version: "1.0".to_string(),
+        module_code: module.code().to_string(),
+        module_name: module.short_name().to_string(),
+        domain: module.category().title().to_string(),
+        max_threads: max_t,
+        rows,
+    }
+}
+
+pub fn scaling_report_to_json(report: &ModuleScalingReport) -> Result<String, String> {
+    serde_json::to_string_pretty(report).map_err(|e| format!("Scaling JSON error: {e}"))
+}
+
+pub fn scaling_report_to_csv(report: &ModuleScalingReport) -> String {
+    let mut lines = Vec::with_capacity(1 + report.rows.len());
+    lines.push(
+        "module_code,module_name,domain,threads,elapsed_ms,speedup,parallel_efficiency_pct"
+            .to_string(),
+    );
+    for r in &report.rows {
+        lines.push(format!(
+            "{},{},{},{},{:.3},{:.3},{:.2}",
+            csv_escape(&report.module_code),
+            csv_escape(&report.module_name),
+            csv_escape(&report.domain),
+            r.threads,
+            r.elapsed_ms,
+            r.speedup,
+            r.parallel_efficiency_pct
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresetSweepRow {
+    pub module_code: String,
+    pub preset_index: usize,
+    pub headline: String,
+    pub metric_count: usize,
+    pub passed: bool,
+    pub elapsed_ms: f64,
+}
+
+/// Executes presets `0..=3` across all 22 modules and verifies non-empty headlines and metrics.
+pub fn verify_all_module_presets(threads: usize) -> Vec<PresetSweepRow> {
+    let t = threads.clamp(1, 32);
+    let mut rows = Vec::with_capacity(ModuleId::ALL.len() * 4);
+    for &m in &ModuleId::ALL {
+        for preset in 0..4_usize {
+            let mut p = ExplorerParams::default_for(m);
+            p.threads = t;
+            p.preset_index = preset;
+            let rep = execute_module(&p);
+            let passed = !rep.headline.trim().is_empty() && !rep.metrics.is_empty();
+            rows.push(PresetSweepRow {
+                module_code: m.code().to_string(),
+                preset_index: preset,
+                headline: rep.headline,
+                metric_count: rep.metrics.len(),
+                passed,
+                elapsed_ms: rep.elapsed_ms,
+            });
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

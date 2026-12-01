@@ -9,7 +9,10 @@
 //! - `Z` Zen Full-Canvas Mode + Independent Left/Right Dock toggles
 //! - `F1` Keyboard Shortcuts & CLI Reference Modal + About Modal
 
-use crate::digest::{build_cross_domain_digest, digest_to_csv, digest_to_json};
+use crate::digest::{
+    build_cross_domain_digest, digest_to_csv, digest_to_json, run_module_scaling_benchmark,
+    scaling_report_to_csv, scaling_report_to_json, ModuleScalingReport, ScalingBenchmarkRow,
+};
 use crate::render3d::{
     export_report_svg, export_scene3d_obj, scene3d_normalization_scale, shade_color, Camera3D,
 };
@@ -39,10 +42,16 @@ pub enum AppScreen {
 }
 
 #[derive(Debug, Clone)]
-pub struct BenchRow {
-    pub threads: usize,
-    pub elapsed_ms: f64,
-    pub speedup: f64,
+enum PaletteAction {
+    SelectModule(ModuleId),
+    RunBench,
+    ExportSvg,
+    ExportObj,
+    ExportDigestJson,
+    ExportDigestCsv,
+    ExportScalingCsv,
+    ExportScalingJson,
+    ToggleZen,
 }
 
 pub struct PrincipiaApp {
@@ -56,8 +65,11 @@ pub struct PrincipiaApp {
     pub show_right_inspector: bool,
     pub show_command_palette: bool,
     pub palette_query: String,
+    pub palette_selected: usize,
+    pub palette_focus_pending: bool,
     pub show_bench_modal: bool,
-    pub bench_rows: Vec<BenchRow>,
+    pub bench_rows: Vec<ScalingBenchmarkRow>,
+    pub last_scaling_report: Option<ModuleScalingReport>,
     pub show_shortcuts_modal: bool,
     pub show_about_modal: bool,
     pub latest_report: Option<ComputationReport>,
@@ -120,8 +132,11 @@ impl PrincipiaApp {
             show_right_inspector: true,
             show_command_palette: false,
             palette_query: String::new(),
+            palette_selected: 0,
+            palette_focus_pending: false,
             show_bench_modal: false,
             bench_rows: Vec::new(),
+            last_scaling_report: None,
             show_shortcuts_modal: false,
             show_about_modal: false,
             latest_report: None,
@@ -160,32 +175,49 @@ impl PrincipiaApp {
             .map(|n| n.get())
             .unwrap_or(8)
             .clamp(4, 32);
-        let mut rows = Vec::new();
-        let mut base_ms = 0.01f64;
-        let mut t = 1usize;
-        while t <= max_t {
-            let mut p = self.params.clone();
-            p.threads = t;
-            let rep = execute_module(&p);
-            if t == 1 {
-                base_ms = rep.elapsed_ms.max(0.01);
-            }
-            rows.push(BenchRow {
-                threads: t,
-                elapsed_ms: rep.elapsed_ms,
-                speedup: base_ms / rep.elapsed_ms.max(0.01),
-            });
-            if t == max_t {
-                break;
-            }
-            t = (t * 2).min(max_t);
-        }
-        self.bench_rows = rows;
+        let report = run_module_scaling_benchmark(self.params.module, max_t);
+        self.bench_rows = report.rows.clone();
+        self.last_scaling_report = Some(report);
         self.show_bench_modal = true;
         self.status_banner = format!(
             "Completed 1..={max_t} Rayon thread scaling benchmark on {}.",
             self.params.module.short_name()
         );
+    }
+
+    fn export_scaling_benchmark_csv(&mut self) {
+        let max_t = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8)
+            .clamp(4, 32);
+        let report = self
+            .last_scaling_report
+            .clone()
+            .unwrap_or_else(|| run_module_scaling_benchmark(self.params.module, max_t));
+        let path = format!("{}_scaling_benchmark.csv", report.module_code);
+        let csv = scaling_report_to_csv(&report);
+        if fs::write(&path, csv).is_ok() {
+            self.status_banner = format!("Saved Rayon Scaling Benchmark CSV to `{path}`");
+        }
+        self.last_scaling_report = Some(report);
+    }
+
+    fn export_scaling_benchmark_json(&mut self) {
+        let max_t = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8)
+            .clamp(4, 32);
+        let report = self
+            .last_scaling_report
+            .clone()
+            .unwrap_or_else(|| run_module_scaling_benchmark(self.params.module, max_t));
+        let path = format!("{}_scaling_benchmark.json", report.module_code);
+        if let Ok(json) = scaling_report_to_json(&report) {
+            if fs::write(&path, json).is_ok() {
+                self.status_banner = format!("Saved Rayon Scaling Benchmark JSON to `{path}`");
+            }
+        }
+        self.last_scaling_report = Some(report);
     }
 
     fn export_svg_current(&mut self) {
@@ -359,6 +391,14 @@ impl PrincipiaApp {
                     }
                     if ui.button("Export Cross-Domain Digest (.CSV)").clicked() {
                         self.export_cross_domain_digest_csv();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Scaling Benchmark (.CSV)").clicked() {
+                        self.export_scaling_benchmark_csv();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Scaling Benchmark (.JSON)").clicked() {
+                        self.export_scaling_benchmark_json();
                         ui.close_menu();
                     }
                 });
@@ -581,115 +621,164 @@ impl PrincipiaApp {
     }
 
     fn draw_modals(&mut self, ctx: &egui::Context) {
-        // 1. Ctrl+K Command Palette Modal
+        // 1. Ctrl+K Command Palette Modal (with Up/Down/Enter keyboard navigation)
         if self.show_command_palette {
+            let q = self.palette_query.trim().to_ascii_lowercase();
+            let mut entries: Vec<(String, PaletteAction)> = Vec::new();
+            for m in ModuleId::ALL {
+                let hay = format!(
+                    "{} {} {}",
+                    m.code(),
+                    m.short_name().to_ascii_lowercase(),
+                    m.subtitle().to_ascii_lowercase()
+                );
+                if q.is_empty() || hay.contains(&q) {
+                    let dim = if m.is_3d_primary() { "3D" } else { "2D" };
+                    entries.push((
+                        format!(
+                            "[{:>2} | {dim}] {} — {}",
+                            m.code(),
+                            m.short_name(),
+                            m.category().title()
+                        ),
+                        PaletteAction::SelectModule(m),
+                    ));
+                }
+            }
+            for (label, keywords, action) in [
+                (
+                    "[Action] Run Multithreaded Scaling Benchmark (B)",
+                    "benchmark threads scaling",
+                    PaletteAction::RunBench,
+                ),
+                (
+                    "[Action] Export Current Visualization (.SVG)",
+                    "export svg vector plot",
+                    PaletteAction::ExportSvg,
+                ),
+                (
+                    "[Action] Export 3D Geometry (.OBJ)",
+                    "export obj 3d mesh",
+                    PaletteAction::ExportObj,
+                ),
+                (
+                    "[Action] Export Cross-Domain Verification Digest (.JSON)",
+                    "export cross domain digest json verification",
+                    PaletteAction::ExportDigestJson,
+                ),
+                (
+                    "[Action] Export Cross-Domain Verification Digest (.CSV)",
+                    "export cross domain digest csv verification",
+                    PaletteAction::ExportDigestCsv,
+                ),
+                (
+                    "[Action] Export Thread Scaling Benchmark (.CSV)",
+                    "export scaling benchmark csv efficiency",
+                    PaletteAction::ExportScalingCsv,
+                ),
+                (
+                    "[Action] Export Thread Scaling Benchmark (.JSON)",
+                    "export scaling benchmark json efficiency",
+                    PaletteAction::ExportScalingJson,
+                ),
+                (
+                    "[View] Toggle Zen Full-Canvas Mode (Z)",
+                    "zen fullscreen toggle",
+                    PaletteAction::ToggleZen,
+                ),
+            ] {
+                if q.is_empty() || keywords.contains(&q) || label.to_ascii_lowercase().contains(&q) {
+                    entries.push((label.to_string(), action));
+                }
+            }
+
+            if entries.is_empty() {
+                self.palette_selected = 0;
+            } else {
+                self.palette_selected = self.palette_selected.min(entries.len() - 1);
+            }
+
+            let (up_pressed, down_pressed, enter_pressed) = ctx.input(|i| {
+                (
+                    i.key_pressed(Key::ArrowUp),
+                    i.key_pressed(Key::ArrowDown),
+                    i.key_pressed(Key::Enter),
+                )
+            });
+            if !entries.is_empty() {
+                if up_pressed {
+                    self.palette_selected = if self.palette_selected == 0 {
+                        entries.len() - 1
+                    } else {
+                        self.palette_selected - 1
+                    };
+                } else if down_pressed {
+                    self.palette_selected = (self.palette_selected + 1) % entries.len();
+                }
+            }
+
             let mut open = self.show_command_palette;
-            let mut chosen_mod: Option<ModuleId> = None;
-            let mut trigger_bench = false;
-            let mut trigger_svg = false;
-            let mut trigger_obj = false;
-            let mut trigger_digest_json = false;
-            let mut trigger_digest_csv = false;
-            let mut toggle_zen = false;
+            let mut chosen_action: Option<PaletteAction> = if enter_pressed {
+                entries.get(self.palette_selected).map(|(_, a)| a.clone())
+            } else {
+                None
+            };
 
             egui::Window::new("Command Palette (Ctrl+K)")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .default_width(520.0)
+                .default_width(540.0)
                 .anchor(Align2::CENTER_TOP, [0.0, 68.0])
                 .show(ctx, |ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.palette_query)
-                            .hint_text("Type module code (`n1`..`p3`), topic (`pythagoras`, `cavalieri`, `groebner`, `knot`), or action..."),
+                            .hint_text("Type module code (`n1`..`p3`), topic (`pythagoras`, `cavalieri`, `groebner`, `knot`), or action...")
+                            .desired_width(f32::INFINITY),
                     );
-                    resp.request_focus();
+                    if self.palette_focus_pending {
+                        resp.request_focus();
+                        self.palette_focus_pending = false;
+                    }
+                    if resp.changed() {
+                        self.palette_selected = 0;
+                    }
+                    ui.label(
+                        RichText::new("Up/Down: navigate • Enter: run • Esc: close")
+                            .monospace()
+                            .size(10.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
                     ui.separator();
-                    let q = self.palette_query.trim().to_ascii_lowercase();
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        for m in ModuleId::ALL {
-                            let hay = format!(
-                                "{} {} {}",
-                                m.code(),
-                                m.short_name().to_ascii_lowercase(),
-                                m.subtitle().to_ascii_lowercase()
-                            );
-                            if q.is_empty() || hay.contains(&q) {
-                                let dim = if m.is_3d_primary() { "3D" } else { "2D" };
-                                if ui
-                                    .button(format!(
-                                        "[{:>2} | {dim}] {} — {}",
-                                        m.code(),
-                                        m.short_name(),
-                                        m.category().title()
-                                    ))
-                                    .clicked()
-                                {
-                                    chosen_mod = Some(m);
-                                }
+                        for (idx, (label, act)) in entries.iter().enumerate() {
+                            let selected = idx == self.palette_selected;
+                            let row_resp = ui.selectable_label(selected, label);
+                            if row_resp.hovered() {
+                                self.palette_selected = idx;
                             }
-                        }
-                        ui.separator();
-                        if (q.is_empty() || "benchmark threads scaling".contains(&q))
-                            && ui.button("[Action] Run Multithreaded Scaling Benchmark (B)").clicked()
-                        {
-                            trigger_bench = true;
-                        }
-                        if (q.is_empty() || "export svg vector plot".contains(&q))
-                            && ui.button("[Action] Export Current Visualization (.SVG)").clicked()
-                        {
-                            trigger_svg = true;
-                        }
-                        if (q.is_empty() || "export obj 3d mesh".contains(&q))
-                            && ui.button("[Action] Export 3D Geometry (.OBJ)").clicked()
-                        {
-                            trigger_obj = true;
-                        }
-                        if (q.is_empty() || "export cross domain digest json verification".contains(&q))
-                            && ui.button("[Action] Export Cross-Domain Verification Digest (.JSON)").clicked()
-                        {
-                            trigger_digest_json = true;
-                        }
-                        if (q.is_empty() || "export cross domain digest csv verification".contains(&q))
-                            && ui.button("[Action] Export Cross-Domain Verification Digest (.CSV)").clicked()
-                        {
-                            trigger_digest_csv = true;
-                        }
-                        if (q.is_empty() || "zen fullscreen toggle".contains(&q))
-                            && ui.button("[View] Toggle Zen Full-Canvas Mode (Z)").clicked()
-                        {
-                            toggle_zen = true;
+                            if row_resp.clicked() {
+                                chosen_action = Some(act.clone());
+                            }
                         }
                     });
                 });
 
-            if let Some(m) = chosen_mod {
-                self.select_module(m);
-                open = false;
-            }
-            if trigger_bench {
-                self.run_scaling_benchmark();
-                open = false;
-            }
-            if trigger_svg {
-                self.export_svg_current();
-                open = false;
-            }
-            if trigger_obj {
-                self.export_obj_current();
-                open = false;
-            }
-            if trigger_digest_json {
-                self.export_cross_domain_digest_json();
-                open = false;
-            }
-            if trigger_digest_csv {
-                self.export_cross_domain_digest_csv();
-                open = false;
-            }
-            if toggle_zen {
-                self.zen_mode = !self.zen_mode;
-                self.screen = AppScreen::Workstation;
+            if let Some(act) = chosen_action {
+                match act {
+                    PaletteAction::SelectModule(m) => self.select_module(m),
+                    PaletteAction::RunBench => self.run_scaling_benchmark(),
+                    PaletteAction::ExportSvg => self.export_svg_current(),
+                    PaletteAction::ExportObj => self.export_obj_current(),
+                    PaletteAction::ExportDigestJson => self.export_cross_domain_digest_json(),
+                    PaletteAction::ExportDigestCsv => self.export_cross_domain_digest_csv(),
+                    PaletteAction::ExportScalingCsv => self.export_scaling_benchmark_csv(),
+                    PaletteAction::ExportScalingJson => self.export_scaling_benchmark_json(),
+                    PaletteAction::ToggleZen => {
+                        self.zen_mode = !self.zen_mode;
+                        self.screen = AppScreen::Workstation;
+                    }
+                }
                 open = false;
             }
             self.show_command_palette = open;
@@ -699,6 +788,8 @@ impl PrincipiaApp {
         if self.show_bench_modal {
             let mut open = self.show_bench_modal;
             let mut rerun = false;
+            let mut export_csv = false;
+            let mut export_json = false;
             let rows_snapshot = self.bench_rows.clone();
             let mod_name = self.params.module.short_name();
 
@@ -706,7 +797,7 @@ impl PrincipiaApp {
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
-                .default_width(440.0)
+                .default_width(500.0)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label("Measured wall-clock execution latency across dedicated Rayon thread pools:");
@@ -715,23 +806,39 @@ impl PrincipiaApp {
                         ui.strong("Worker Threads");
                         ui.strong("Elapsed (ms)");
                         ui.strong("Speedup vs 1T");
+                        ui.strong("Efficiency (%)");
                         ui.end_row();
                         for r in &rows_snapshot {
                             ui.monospace(format!("{} threads", r.threads));
                             ui.monospace(format!("{:.2} ms", r.elapsed_ms));
                             ui.monospace(format!("{:.2}x", r.speedup));
+                            ui.monospace(format!("{:.1}%", r.parallel_efficiency_pct));
                             ui.end_row();
                         }
                     });
                     ui.add_space(8.0);
-                    if ui.button("Re-Run Scaling Sweep").clicked() {
-                        rerun = true;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Re-Run Scaling Sweep").clicked() {
+                            rerun = true;
+                        }
+                        if ui.button("Export Scaling CSV").clicked() {
+                            export_csv = true;
+                        }
+                        if ui.button("Export Scaling JSON").clicked() {
+                            export_json = true;
+                        }
+                    });
                 });
 
             self.show_bench_modal = open;
             if rerun {
                 self.run_scaling_benchmark();
+            }
+            if export_csv {
+                self.export_scaling_benchmark_csv();
+            }
+            if export_json {
+                self.export_scaling_benchmark_json();
             }
         }
 
@@ -1171,6 +1278,11 @@ impl eframe::App for PrincipiaApp {
         // Global Function & Command Hotkeys
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
             self.show_command_palette = !self.show_command_palette;
+            if self.show_command_palette {
+                self.palette_query.clear();
+                self.palette_selected = 0;
+                self.palette_focus_pending = true;
+            }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_command_palette = false;

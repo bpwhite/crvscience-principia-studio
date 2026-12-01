@@ -5,7 +5,10 @@ use principia_studio::combinatorics_opt::{
     count_non_isomorphic_graphs, count_reduced_latin_squares, enumerate_free_polyominoes,
     simplex_maximize, tsp_exact_branch_and_bound,
 };
-use principia_studio::digest::{build_cross_domain_digest, digest_to_csv, digest_to_json};
+use principia_studio::digest::{
+    build_cross_domain_digest, digest_to_csv, digest_to_json, run_module_scaling_benchmark,
+    scaling_report_to_csv, scaling_report_to_json, verify_all_module_presets, ModuleScalingReport,
+};
 use principia_studio::formal_verification::{
     encode_pythagorean_triples_cnf, encode_ramsey_r33_cnf, parse_prop_formula, portfolio_sat_solve,
     prove_sequent_lk, SatResult,
@@ -377,4 +380,52 @@ fn test_cli_digest_exports_valid_json_and_csv() {
     assert_eq!(digest_to_csv(&direct).lines().count(), 35);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_cli_bench_exports_scaling_json_and_csv() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "principia_bench_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let json_path = tmp_dir.join("bench.json");
+    let csv_path = tmp_dir.join("bench.csv");
+
+    run_cli_action(CliAction::Bench {
+        module: "n1".to_string(),
+        max_threads: 4,
+        export_json: Some(json_path.clone()),
+        export_csv: Some(csv_path.clone()),
+    })
+    .expect("cli bench should succeed");
+
+    let json_raw = std::fs::read_to_string(&json_path).expect("read bench json");
+    let csv_raw = std::fs::read_to_string(&csv_path).expect("read bench csv");
+    let parsed: ModuleScalingReport = serde_json::from_str(&json_raw).expect("parse scaling json");
+    assert_eq!(parsed.module_code, "n1");
+    assert_eq!(parsed.rows.len(), 3); // 1, 2, 4 threads
+    assert!((parsed.rows[0].speedup - 1.0).abs() < 1e-9);
+    assert!(parsed.rows.iter().all(|r| r.parallel_efficiency_pct > 0.0));
+    assert_eq!(csv_raw.lines().count(), 4); // header + 3 rows
+
+    let direct = run_module_scaling_benchmark(ModuleId::N1PrimeSieve, 4);
+    assert!(scaling_report_to_json(&direct).is_ok());
+    assert_eq!(scaling_report_to_csv(&direct).lines().count(), 4);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_all_22_modules_across_all_4_presets_pass_non_empty_sweep() {
+    let rows = verify_all_module_presets(2);
+    assert_eq!(rows.len(), 22 * 4);
+    for row in &rows {
+        assert!(
+            row.passed,
+            "Preset sweep failed for {} preset {}: metrics={}, headline='{}'",
+            row.module_code, row.preset_index, row.metric_count, row.headline
+        );
+    }
 }

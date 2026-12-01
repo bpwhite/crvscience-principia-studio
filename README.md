@@ -33,8 +33,8 @@ cargo run --release -- cli run --module p1 --preset 0 --export-svg p1_pythagorea
 cargo run --release -- cli run --module p2 --preset 2 --export-obj p2_dandelin.obj
 cargo run --release -- cli run --module p3 --preset 0 --export-obj p3_cavalieri.obj
 
-# 5. Benchmark thread-pool scaling from 1..N cores
-cargo run --release -- cli bench --module n4 --max-threads 16
+# 5. Benchmark thread-pool scaling from 1..N cores (with optional JSON/CSV export)
+cargo run --release -- cli bench --module n4 --max-threads 16 --export-csv n4_scaling.csv --export-json n4_scaling.json
 
 # 6. Export reproducible 7-domain / 22-module + Domain 7 (P1-P3) verification digest
 cargo run --release -- cli digest --threads 8 --export-json principia_digest.json --export-csv principia_digest.csv
@@ -48,7 +48,7 @@ cargo run --release -- cli digest --threads 8 --export-json principia_digest.jso
   - `File`: Toggle Domain Launcher Hub (`H`), Reset Module Defaults, Save/Load SQLite Workset Slots `1..4` (`F5`/`F9`), Export `.SVG` / `.OBJ` / `.JSON` / `.pworkset.json`, Quit.
   - `Domains`: Cascading submenus across all 7 mathematical domains and 22 modules (`[2D]` / `[3D]`).
   - `View`: Switch `3D Viewport` (`3`) / `2D Plot` (`2`), `Zen Full-Canvas Mode` (`Z`), show/hide Left Navigator & Right Inspector docks, `Calm Auto-Orbit` (`O`), `Reset 3D Camera` (`R`).
-  - `Compute`: Re-Run Parallel Compute (`Space`), `Ctrl+K` Fuzzy Command Palette, Worker Thread Pool presets (`1..32`), `Multithreaded Scaling Benchmark` (`B`).
+  - `Compute`: Re-Run Parallel Compute (`Space`), `Ctrl+K` Fuzzy Command Palette (`Up`/`Down`/`Enter` keyboard navigation), Worker Thread Pool presets (`1..32`), `Multithreaded Scaling Benchmark` (`B`, with `Parallel Efficiency %` + CSV/JSON exports).
   - `Help`: `F1` Keyboard Shortcuts & CLI Quick Reference modal, Copy CLI Command, About Principia Studio `v1.2.0`.
 
 ---
@@ -71,8 +71,8 @@ cargo run --release -- cli digest --threads 8 --export-json principia_digest.jso
 |---|---|
 | `cli list` | List all 7 domains and 22 modules (`n1`..`p3`) with 2D/3D mode indicators |
 | `cli run --module <code>` | Execute module with `--threads`, `--preset`, `--n`, `--span`, `--param`, `--expr`, and `--export-svg`/`--export-obj`/`--export-json` |
-| `cli bench --module <code>` | Measure wall-clock speedup from `1` up to `--max-threads` Rayon workers |
-| `cli digest` | Emit reproducible SHA-256 cross-domain verification & benchmark digest (`--threads`, `--export-json`, `--export-csv`) across all 22 modules and 12 Domain 7 `P1`–`P3` geometric proof invariants (verified by 26 `--release` tests) |
+| `cli bench --module <code>` | Measure wall-clock speedup & parallel efficiency (%) from `1` up to `--max-threads` Rayon workers (`--export-json`, `--export-csv`) |
+| `cli digest` | Emit reproducible SHA-256 cross-domain verification & benchmark digest (`--threads`, `--export-json`, `--export-csv`) across all 22 modules and 12 Domain 7 `P1`–`P3` geometric proof invariants (verified by 28 `--release` tests including 88-run 22-module × 4-preset sweep) |
 | `gui [--module <code>] [--skip-hub]` | Open desktop workstation directly or inside the 7-Domain Hub |
 
 ---
