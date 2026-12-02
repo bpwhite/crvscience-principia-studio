@@ -366,11 +366,57 @@ pub struct ModuleScalingReport {
     pub module_name: String,
     pub domain: String,
     pub max_threads: usize,
+    pub amdahl_serial_fraction: f64,
+    pub parallelizable_fraction_pct: f64,
+    pub peak_observed_speedup: f64,
+    pub theoretical_max_speedup: f64,
     pub rows: Vec<ScalingBenchmarkRow>,
 }
 
+/// Fits the effective Amdahl's Law serial fraction `s` from observed multi-thread speedups `S(p)`:
+/// `S(p) = 1 / (s + (1 - s)/p) => s = (1/S(p) - 1/p) / (1 - 1/p)`.
+/// Returns `(serial_fraction, parallelizable_fraction_pct, peak_observed_speedup, theoretical_max_speedup)`.
+pub fn estimate_amdahl_serial_fraction(rows: &[ScalingBenchmarkRow]) -> (f64, f64, f64, f64) {
+    let peak_speedup = rows
+        .iter()
+        .map(|r| r.speedup)
+        .fold(1.0_f64, f64::max);
+    let mut estimates: Vec<f64> = Vec::new();
+    for r in rows {
+        if r.threads > 1 && r.speedup > 1e-9 {
+            let p = r.threads as f64;
+            let inv_p = 1.0 / p;
+            let s = ((1.0 / r.speedup) - inv_p) / (1.0 - inv_p);
+            estimates.push(s.clamp(0.0, 1.0));
+        }
+    }
+    let serial_fraction = if estimates.is_empty() {
+        1.0
+    } else {
+        estimates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = estimates.len() / 2;
+        if estimates.len() % 2 == 1 {
+            estimates[mid]
+        } else {
+            0.5 * (estimates[mid - 1] + estimates[mid])
+        }
+    };
+    let parallelizable_pct = (1.0 - serial_fraction) * 100.0;
+    let theoretical_max = if serial_fraction <= 1e-4 {
+        10_000.0
+    } else {
+        1.0 / serial_fraction
+    };
+    (
+        serial_fraction,
+        parallelizable_pct,
+        peak_speedup,
+        theoretical_max,
+    )
+}
+
 /// Benchmarks `module` across `1, 2, 4, ..., max_threads` Rayon worker threads and computes
-/// wall-clock latency, speedup relative to 1 thread, and parallel efficiency (%).
+/// wall-clock latency, speedup relative to 1 thread, parallel efficiency (%), and Amdahl's Law fit.
 pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> ModuleScalingReport {
     let max_t = max_threads.clamp(1, 128);
     let mut rows = Vec::new();
@@ -398,12 +444,19 @@ pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> Mod
         t = (t * 2).min(max_t);
     }
 
+    let (serial_fraction, parallelizable_pct, peak_speedup, theoretical_max) =
+        estimate_amdahl_serial_fraction(&rows);
+
     ModuleScalingReport {
-        schema_version: "1.0".to_string(),
+        schema_version: "1.1".to_string(),
         module_code: module.code().to_string(),
         module_name: module.short_name().to_string(),
         domain: module.category().title().to_string(),
         max_threads: max_t,
+        amdahl_serial_fraction: serial_fraction,
+        parallelizable_fraction_pct: parallelizable_pct,
+        peak_observed_speedup: peak_speedup,
+        theoretical_max_speedup: theoretical_max,
         rows,
     }
 }
@@ -415,19 +468,21 @@ pub fn scaling_report_to_json(report: &ModuleScalingReport) -> Result<String, St
 pub fn scaling_report_to_csv(report: &ModuleScalingReport) -> String {
     let mut lines = Vec::with_capacity(1 + report.rows.len());
     lines.push(
-        "module_code,module_name,domain,threads,elapsed_ms,speedup,parallel_efficiency_pct"
+        "module_code,module_name,domain,threads,elapsed_ms,speedup,parallel_efficiency_pct,amdahl_serial_fraction,theoretical_max_speedup"
             .to_string(),
     );
     for r in &report.rows {
         lines.push(format!(
-            "{},{},{},{},{:.3},{:.3},{:.2}",
+            "{},{},{},{},{:.3},{:.3},{:.2},{:.4},{:.2}",
             csv_escape(&report.module_code),
             csv_escape(&report.module_name),
             csv_escape(&report.domain),
             r.threads,
             r.elapsed_ms,
             r.speedup,
-            r.parallel_efficiency_pct
+            r.parallel_efficiency_pct,
+            report.amdahl_serial_fraction,
+            report.theoretical_max_speedup
         ));
     }
     lines.join("\n") + "\n"
@@ -441,6 +496,20 @@ pub struct PresetSweepRow {
     pub metric_count: usize,
     pub passed: bool,
     pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresetSweepReport {
+    pub schema_version: String,
+    pub app: String,
+    pub version: String,
+    pub threads_requested: usize,
+    pub total_runs: usize,
+    pub passed_runs: usize,
+    pub failed_runs: usize,
+    pub total_elapsed_ms: f64,
+    pub sweep_sha256: String,
+    pub rows: Vec<PresetSweepRow>,
 }
 
 /// Executes presets `0..=3` across all 22 modules and verifies non-empty headlines and metrics.
@@ -465,6 +534,57 @@ pub fn verify_all_module_presets(threads: usize) -> Vec<PresetSweepRow> {
         }
     }
     rows
+}
+
+/// Runs the full 88-configuration (`22 modules x 4 presets`) cross-domain verification sweep
+/// and stamps a deterministic SHA-256 over all module codes, preset indices, metric counts, and headlines.
+pub fn run_preset_sweep_report(threads: usize) -> PresetSweepReport {
+    let t = threads.clamp(1, 32);
+    let rows = verify_all_module_presets(t);
+    let passed_runs = rows.iter().filter(|r| r.passed).count();
+    let failed_runs = rows.len().saturating_sub(passed_runs);
+    let total_elapsed_ms: f64 = rows.iter().map(|r| r.elapsed_ms).sum();
+    let mut canonical = String::with_capacity(4096);
+    for r in &rows {
+        canonical.push_str(&format!(
+            "{}|{}|{}|{}|{}\n",
+            r.module_code, r.preset_index, r.metric_count, r.passed, r.headline
+        ));
+    }
+    let sweep_sha256 = sha256_hex(canonical.as_bytes());
+    PresetSweepReport {
+        schema_version: "1.0".to_string(),
+        app: "principia-studio".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        threads_requested: t,
+        total_runs: rows.len(),
+        passed_runs,
+        failed_runs,
+        total_elapsed_ms,
+        sweep_sha256,
+        rows,
+    }
+}
+
+pub fn preset_sweep_to_json(report: &PresetSweepReport) -> Result<String, String> {
+    serde_json::to_string_pretty(report).map_err(|e| format!("Preset sweep JSON error: {e}"))
+}
+
+pub fn preset_sweep_to_csv(report: &PresetSweepReport) -> String {
+    let mut lines = Vec::with_capacity(1 + report.rows.len());
+    lines.push("module_code,preset_index,passed,metric_count,elapsed_ms,headline".to_string());
+    for r in &report.rows {
+        lines.push(format!(
+            "{},{},{},{},{:.3},{}",
+            csv_escape(&r.module_code),
+            r.preset_index,
+            r.passed,
+            r.metric_count,
+            r.elapsed_ms,
+            csv_escape(&r.headline)
+        ));
+    }
+    lines.join("\n") + "\n"
 }
 
 #[cfg(test)]
@@ -511,5 +631,45 @@ mod tests {
         // 1 header + 22 modules + 12 P1-P3 invariants = 35 lines
         assert_eq!(lines.len(), 35);
         assert!(lines[0].starts_with("record_type,code,domain_or_preset"));
+    }
+
+    #[test]
+    fn amdahl_serial_fraction_recovers_exact_synthetic_law() {
+        // Exact Amdahl curve with s = 0.20 (80% parallelizable => theoretical max speedup = 5.0x)
+        let s_true = 0.20_f64;
+        let rows: Vec<ScalingBenchmarkRow> = [1_usize, 2, 4, 8]
+            .into_iter()
+            .map(|p| {
+                let sp = 1.0 / (s_true + (1.0 - s_true) / (p as f64));
+                ScalingBenchmarkRow {
+                    threads: p,
+                    elapsed_ms: 100.0 / sp,
+                    speedup: sp,
+                    parallel_efficiency_pct: (sp / (p as f64)) * 100.0,
+                }
+            })
+            .collect();
+        let (s_est, par_pct, peak, max_sp) = estimate_amdahl_serial_fraction(&rows);
+        assert!((s_est - 0.20).abs() < 1e-9);
+        assert!((par_pct - 80.0).abs() < 1e-6);
+        assert!(peak > 3.3);
+        assert!((max_sp - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn preset_sweep_report_passes_all_88_runs_and_exports_json_csv() {
+        let rep = run_preset_sweep_report(2);
+        assert_eq!(rep.total_runs, 88);
+        assert_eq!(rep.passed_runs, 88);
+        assert_eq!(rep.failed_runs, 0);
+        assert_eq!(rep.sweep_sha256.len(), 64);
+
+        let json = preset_sweep_to_json(&rep).expect("sweep json");
+        let parsed: PresetSweepReport = serde_json::from_str(&json).expect("parse sweep json");
+        assert_eq!(parsed.sweep_sha256, rep.sweep_sha256);
+
+        let csv = preset_sweep_to_csv(&rep);
+        assert_eq!(csv.lines().count(), 89);
+        assert!(csv.starts_with("module_code,preset_index,passed,metric_count,elapsed_ms,headline"));
     }
 }

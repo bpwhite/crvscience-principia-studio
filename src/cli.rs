@@ -3,7 +3,8 @@
 //! Headless Multithreaded CLI (`clap` v4.5) supporting `list`, `run`, `bench`, `digest`, `--skip-hub`, and SVG/OBJ/JSON/CSV Exports.
 
 use crate::digest::{
-    build_cross_domain_digest, digest_to_csv, digest_to_json, run_module_scaling_benchmark,
+    build_cross_domain_digest, digest_to_csv, digest_to_json, preset_sweep_to_csv,
+    preset_sweep_to_json, run_module_scaling_benchmark, run_preset_sweep_report,
     scaling_report_to_csv, scaling_report_to_json,
 };
 use crate::render3d::{export_report_svg, export_scene3d_obj};
@@ -113,6 +114,18 @@ pub enum CliAction {
         #[arg(long)]
         export_json: Option<PathBuf>,
         /// Export RFC 4180 CSV digest across 22 modules and 12 P1-P3 proof invariants
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+    /// Run full 88-configuration (22 modules x 4 presets) verification sweep with SHA-256 provenance
+    Sweep {
+        /// Worker threads (`1..32`)
+        #[arg(short, long)]
+        threads: Option<usize>,
+        /// Export full 88-run preset sweep JSON
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+        /// Export RFC 4180 CSV across all 88 module-preset configurations
         #[arg(long)]
         export_csv: Option<PathBuf>,
     },
@@ -227,6 +240,13 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
                     r.threads, r.elapsed_ms, r.speedup, r.parallel_efficiency_pct
                 );
             }
+            println!(
+                "  Amdahl Fit -> serial s = {:.4} ({:.1}% parallelizable) | peak = {:.2}x | theoretical max = {:.2}x",
+                report.amdahl_serial_fraction,
+                report.parallelizable_fraction_pct,
+                report.peak_observed_speedup,
+                report.theoretical_max_speedup
+            );
             if let Some(json_path) = export_json {
                 let json = scaling_report_to_json(&report)?;
                 fs::write(&json_path, json)
@@ -288,6 +308,40 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
                 fs::write(&csv_path, csv)
                     .map_err(|e| format!("Failed writing digest CSV to {:?}: {e}", csv_path))?;
                 println!("  [Saved Digest CSV] {:?}", csv_path);
+            }
+            Ok(())
+        }
+        CliAction::Sweep {
+            threads,
+            export_json,
+            export_csv,
+        } => {
+            let t = threads.unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+            });
+            let report = run_preset_sweep_report(t);
+            println!(
+                "Principia Studio v{} 88-Preset Verification Sweep: {}/{} PASSED ({} failed) | Total {:.2} ms | SHA-256: {}",
+                report.version,
+                report.passed_runs,
+                report.total_runs,
+                report.failed_runs,
+                report.total_elapsed_ms,
+                report.sweep_sha256
+            );
+            if let Some(json_path) = export_json {
+                let json = preset_sweep_to_json(&report)?;
+                fs::write(&json_path, json)
+                    .map_err(|e| format!("Failed writing sweep JSON to {:?}: {e}", json_path))?;
+                println!("  [Saved Sweep JSON] {:?}", json_path);
+            }
+            if let Some(csv_path) = export_csv {
+                let csv = preset_sweep_to_csv(&report);
+                fs::write(&csv_path, csv)
+                    .map_err(|e| format!("Failed writing sweep CSV to {:?}: {e}", csv_path))?;
+                println!("  [Saved Sweep CSV] {:?}", csv_path);
             }
             Ok(())
         }

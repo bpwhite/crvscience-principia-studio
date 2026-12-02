@@ -36,8 +36,9 @@ cargo run --release -- cli run --module p3 --preset 0 --export-obj p3_cavalieri.
 # 5. Benchmark thread-pool scaling from 1..N cores (with optional JSON/CSV export)
 cargo run --release -- cli bench --module n4 --max-threads 16 --export-csv n4_scaling.csv --export-json n4_scaling.json
 
-# 6. Export reproducible 7-domain / 22-module + Domain 7 (P1-P3) verification digest
+# 6. Export reproducible 7-domain / 22-module digest or full 88-preset verification sweep (JSON/CSV)
 cargo run --release -- cli digest --threads 8 --export-json principia_digest.json --export-csv principia_digest.csv
+cargo run --release -- cli sweep --threads 8 --export-json principia_sweep_88.json --export-csv principia_sweep_88.csv
 ```
 
 ---
@@ -71,8 +72,9 @@ cargo run --release -- cli digest --threads 8 --export-json principia_digest.jso
 |---|---|
 | `cli list` | List all 7 domains and 22 modules (`n1`..`p3`) with 2D/3D mode indicators |
 | `cli run --module <code>` | Execute module with `--threads`, `--preset`, `--n`, `--span`, `--param`, `--expr`, and `--export-svg`/`--export-obj`/`--export-json` |
-| `cli bench --module <code>` | Measure wall-clock speedup & parallel efficiency (%) from `1` up to `--max-threads` Rayon workers (`--export-json`, `--export-csv`) |
-| `cli digest` | Emit reproducible SHA-256 cross-domain verification & benchmark digest (`--threads`, `--export-json`, `--export-csv`) across all 22 modules and 12 Domain 7 `P1`–`P3` geometric proof invariants (verified by 28 `--release` tests including 88-run 22-module × 4-preset sweep) |
+| `cli bench --module <code>` | Measure wall-clock speedup, parallel efficiency (%), and Amdahl's Law serial fraction `s` / theoretical max speedup from `1` up to `--max-threads` Rayon workers (`--export-json`, `--export-csv`) |
+| `cli digest` | Emit reproducible SHA-256 cross-domain verification & benchmark digest (`--threads`, `--export-json`, `--export-csv`) across all 22 modules and 12 Domain 7 `P1`–`P3` geometric proof invariants |
+| `cli sweep` | Run full 88-configuration (`22 modules × 4 presets`) verification sweep with deterministic SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`; verified by `30/30` `--release` tests) |
 | `gui [--module <code>] [--skip-hub]` | Open desktop workstation directly or inside the 7-Domain Hub |
 
 ---

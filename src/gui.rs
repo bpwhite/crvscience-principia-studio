@@ -10,7 +10,8 @@
 //! - `F1` Keyboard Shortcuts & CLI Reference Modal + About Modal
 
 use crate::digest::{
-    build_cross_domain_digest, digest_to_csv, digest_to_json, run_module_scaling_benchmark,
+    build_cross_domain_digest, digest_to_csv, digest_to_json, preset_sweep_to_csv,
+    preset_sweep_to_json, run_module_scaling_benchmark, run_preset_sweep_report,
     scaling_report_to_csv, scaling_report_to_json, ModuleScalingReport, ScalingBenchmarkRow,
 };
 use crate::render3d::{
@@ -220,6 +221,33 @@ impl PrincipiaApp {
         self.last_scaling_report = Some(report);
     }
 
+    fn export_preset_sweep_json(&mut self) {
+        let report = run_preset_sweep_report(self.params.threads);
+        let path = "principia_preset_sweep_88.json";
+        if let Ok(json) = preset_sweep_to_json(&report) {
+            if fs::write(path, json).is_ok() {
+                self.status_banner = format!(
+                    "Saved 88-Preset Verification Sweep JSON ({}/{} passed, SHA-256 {}...) to `{path}`",
+                    report.passed_runs,
+                    report.total_runs,
+                    &report.sweep_sha256[..12]
+                );
+            }
+        }
+    }
+
+    fn export_preset_sweep_csv(&mut self) {
+        let report = run_preset_sweep_report(self.params.threads);
+        let path = "principia_preset_sweep_88.csv";
+        let csv = preset_sweep_to_csv(&report);
+        if fs::write(path, csv).is_ok() {
+            self.status_banner = format!(
+                "Saved 88-Preset Verification Sweep CSV ({}/{} passed) to `{path}`",
+                report.passed_runs, report.total_runs
+            );
+        }
+    }
+
     fn export_svg_current(&mut self) {
         if let Some(ref rep) = self.latest_report {
             let path = format!("{}_view.svg", rep.module.code());
@@ -399,6 +427,15 @@ impl PrincipiaApp {
                     }
                     if ui.button("Export Scaling Benchmark (.JSON)").clicked() {
                         self.export_scaling_benchmark_json();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Export 88-Preset Verification Sweep (.JSON)").clicked() {
+                        self.export_preset_sweep_json();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export 88-Preset Verification Sweep (.CSV)").clicked() {
+                        self.export_preset_sweep_csv();
                         ui.close_menu();
                     }
                 });
@@ -816,6 +853,16 @@ impl PrincipiaApp {
                             ui.end_row();
                         }
                     });
+                    if let Some(ref rep) = self.last_scaling_report {
+                        ui.add_space(6.0);
+                        ui.small(format!(
+                            "Amdahl Fit: serial s = {:.4} ({:.1}% parallelizable) | Peak {:.2}x | Theoretical Max {:.2}x",
+                            rep.amdahl_serial_fraction,
+                            rep.parallelizable_fraction_pct,
+                            rep.peak_observed_speedup,
+                            rep.theoretical_max_speedup
+                        ));
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Re-Run Scaling Sweep").clicked() {
