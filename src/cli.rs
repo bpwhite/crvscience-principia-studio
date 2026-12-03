@@ -3,9 +3,10 @@
 //! Headless Multithreaded CLI (`clap` v4.5) supporting `list`, `run`, `bench`, `digest`, `--skip-hub`, and SVG/OBJ/JSON/CSV Exports.
 
 use crate::digest::{
-    build_cross_domain_digest, digest_to_csv, digest_to_json, preset_sweep_to_csv,
-    preset_sweep_to_json, run_module_scaling_benchmark, run_preset_sweep_report,
-    scaling_report_to_csv, scaling_report_to_json,
+    build_cross_domain_digest, determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv,
+    digest_to_json, preset_sweep_to_csv, preset_sweep_to_json, run_determinism_audit,
+    run_module_scaling_benchmark, run_preset_sweep_report, scaling_report_to_csv,
+    scaling_report_to_json,
 };
 use crate::render3d::{export_report_svg, export_scene3d_obj};
 use crate::{execute_module, DomainCategory, ExplorerParams, ModuleId};
@@ -129,6 +130,18 @@ pub enum CliAction {
         #[arg(long)]
         export_csv: Option<PathBuf>,
     },
+    /// Verify bit-exact multithreaded determinism (1 thread vs N threads) across all 22 modules
+    Determinism {
+        /// Parallel worker thread count (`2..32`, default `4`)
+        #[arg(short, long, default_value_t = 4)]
+        threads: usize,
+        /// Export full determinism audit JSON
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+        /// Export RFC 4180 determinism audit CSV
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
 }
 
 pub fn run_cli_action(action: CliAction) -> Result<(), String> {
@@ -236,16 +249,18 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
             );
             for r in &report.rows {
                 println!(
-                    "  threads = {:>2} -> {:>8.2} ms  (speedup = {:.2}x | efficiency = {:>5.1}%)",
-                    r.threads, r.elapsed_ms, r.speedup, r.parallel_efficiency_pct
+                    "  threads = {:>2} -> {:>8.2} ms  (speedup = {:.2}x | efficiency = {:>5.1}% | Karp-Flatt e = {:.4})",
+                    r.threads, r.elapsed_ms, r.speedup, r.parallel_efficiency_pct, r.karp_flatt_serial_fraction
                 );
             }
             println!(
-                "  Amdahl Fit -> serial s = {:.4} ({:.1}% parallelizable) | peak = {:.2}x | theoretical max = {:.2}x",
+                "  Amdahl Fit -> serial s = {:.4} ({:.1}% parallelizable) | peak = {:.2}x | theoretical max = {:.2}x | Gustafson S_G({}) = {:.2}x",
                 report.amdahl_serial_fraction,
                 report.parallelizable_fraction_pct,
                 report.peak_observed_speedup,
-                report.theoretical_max_speedup
+                report.theoretical_max_speedup,
+                report.max_threads,
+                report.gustafson_scaled_speedup
             );
             if let Some(json_path) = export_json {
                 let json = scaling_report_to_json(&report)?;
@@ -342,6 +357,44 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
                 fs::write(&csv_path, csv)
                     .map_err(|e| format!("Failed writing sweep CSV to {:?}: {e}", csv_path))?;
                 println!("  [Saved Sweep CSV] {:?}", csv_path);
+            }
+            Ok(())
+        }
+        CliAction::Determinism {
+            threads,
+            export_json,
+            export_csv,
+        } => {
+            let report = run_determinism_audit(threads);
+            println!(
+                "Principia Studio v{} Multithreaded Determinism Audit (1T vs {}T): {}/{} BIT-EXACT ({} mismatches) | Mean Speedup {:.2}x | SHA-256: {}",
+                report.version,
+                report.parallel_threads,
+                report.bit_exact_matches,
+                report.modules_tested,
+                report.mismatches,
+                report.mean_speedup,
+                report.audit_sha256
+            );
+            if let Some(json_path) = export_json {
+                let json = determinism_audit_to_json(&report)?;
+                fs::write(&json_path, json).map_err(|e| {
+                    format!("Failed writing determinism JSON to {:?}: {e}", json_path)
+                })?;
+                println!("  [Saved Determinism JSON] {:?}", json_path);
+            }
+            if let Some(csv_path) = export_csv {
+                let csv = determinism_audit_to_csv(&report);
+                fs::write(&csv_path, csv).map_err(|e| {
+                    format!("Failed writing determinism CSV to {:?}: {e}", csv_path)
+                })?;
+                println!("  [Saved Determinism CSV] {:?}", csv_path);
+            }
+            if !report.all_deterministic {
+                return Err(format!(
+                    "Determinism audit detected {} thread-variance mismatches!",
+                    report.mismatches
+                ));
             }
             Ok(())
         }

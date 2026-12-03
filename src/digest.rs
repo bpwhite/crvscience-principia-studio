@@ -357,6 +357,8 @@ pub struct ScalingBenchmarkRow {
     pub elapsed_ms: f64,
     pub speedup: f64,
     pub parallel_efficiency_pct: f64,
+    /// Karp-Flatt experimentally measured serial fraction `e(p) = (1/S(p) - 1/p) / (1 - 1/p)` (`0.0` at `p = 1`)
+    pub karp_flatt_serial_fraction: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +372,8 @@ pub struct ModuleScalingReport {
     pub parallelizable_fraction_pct: f64,
     pub peak_observed_speedup: f64,
     pub theoretical_max_speedup: f64,
+    /// Gustafson's Law scaled speedup at `max_threads`: `S_G(p) = p - s * (p - 1)`
+    pub gustafson_scaled_speedup: f64,
     pub rows: Vec<ScalingBenchmarkRow>,
 }
 
@@ -432,11 +436,19 @@ pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> Mod
         let elapsed = rep.elapsed_ms.max(0.01);
         let speedup = base_ms / elapsed;
         let efficiency = (speedup / (t as f64)) * 100.0;
+        let karp_flatt = if t > 1 && speedup > 1e-9 {
+            let p = t as f64;
+            let inv_p = 1.0 / p;
+            (((1.0 / speedup) - inv_p) / (1.0 - inv_p)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         rows.push(ScalingBenchmarkRow {
             threads: t,
             elapsed_ms: rep.elapsed_ms,
             speedup,
             parallel_efficiency_pct: efficiency,
+            karp_flatt_serial_fraction: karp_flatt,
         });
         if t == max_t {
             break;
@@ -446,9 +458,10 @@ pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> Mod
 
     let (serial_fraction, parallelizable_pct, peak_speedup, theoretical_max) =
         estimate_amdahl_serial_fraction(&rows);
+    let gustafson_scaled_speedup = (max_t as f64) - serial_fraction * ((max_t.saturating_sub(1)) as f64);
 
     ModuleScalingReport {
-        schema_version: "1.1".to_string(),
+        schema_version: "1.2".to_string(),
         module_code: module.code().to_string(),
         module_name: module.short_name().to_string(),
         domain: module.category().title().to_string(),
@@ -457,6 +470,7 @@ pub fn run_module_scaling_benchmark(module: ModuleId, max_threads: usize) -> Mod
         parallelizable_fraction_pct: parallelizable_pct,
         peak_observed_speedup: peak_speedup,
         theoretical_max_speedup: theoretical_max,
+        gustafson_scaled_speedup,
         rows,
     }
 }
@@ -468,12 +482,12 @@ pub fn scaling_report_to_json(report: &ModuleScalingReport) -> Result<String, St
 pub fn scaling_report_to_csv(report: &ModuleScalingReport) -> String {
     let mut lines = Vec::with_capacity(1 + report.rows.len());
     lines.push(
-        "module_code,module_name,domain,threads,elapsed_ms,speedup,parallel_efficiency_pct,amdahl_serial_fraction,theoretical_max_speedup"
+        "module_code,module_name,domain,threads,elapsed_ms,speedup,parallel_efficiency_pct,karp_flatt_serial_fraction,amdahl_serial_fraction,theoretical_max_speedup,gustafson_scaled_speedup"
             .to_string(),
     );
     for r in &report.rows {
         lines.push(format!(
-            "{},{},{},{},{:.3},{:.3},{:.2},{:.4},{:.2}",
+            "{},{},{},{},{:.3},{:.3},{:.2},{:.4},{:.4},{:.2},{:.2}",
             csv_escape(&report.module_code),
             csv_escape(&report.module_name),
             csv_escape(&report.domain),
@@ -481,8 +495,10 @@ pub fn scaling_report_to_csv(report: &ModuleScalingReport) -> String {
             r.elapsed_ms,
             r.speedup,
             r.parallel_efficiency_pct,
+            r.karp_flatt_serial_fraction,
             report.amdahl_serial_fraction,
-            report.theoretical_max_speedup
+            report.theoretical_max_speedup,
+            report.gustafson_scaled_speedup
         ));
     }
     lines.join("\n") + "\n"
@@ -587,6 +603,124 @@ pub fn preset_sweep_to_csv(report: &PresetSweepReport) -> String {
     lines.join("\n") + "\n"
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeterminismAuditRow {
+    pub module_code: String,
+    pub short_name: String,
+    pub domain: String,
+    pub single_thread_ms: f64,
+    pub parallel_thread_ms: f64,
+    pub speedup: f64,
+    pub single_thread_sha256: String,
+    pub parallel_thread_sha256: String,
+    pub bit_exact_match: bool,
+    pub headline_match: bool,
+    pub metric_count_match: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeterminismAuditReport {
+    pub schema_version: String,
+    pub app: String,
+    pub version: String,
+    pub parallel_threads: usize,
+    pub modules_tested: usize,
+    pub bit_exact_matches: usize,
+    pub mismatches: usize,
+    pub all_deterministic: bool,
+    pub mean_speedup: f64,
+    pub audit_sha256: String,
+    pub rows: Vec<DeterminismAuditRow>,
+}
+
+/// Runs all 22 mathematical modules at `1` thread vs `parallel_threads` and verifies bit-exact
+/// SHA-256 invariant equality, headline equality, and metric-count equality across thread counts.
+pub fn run_determinism_audit(parallel_threads: usize) -> DeterminismAuditReport {
+    let pt = parallel_threads.clamp(2, 32);
+    let d1 = build_cross_domain_digest(1);
+    let dp = build_cross_domain_digest(pt);
+
+    let mut rows = Vec::with_capacity(d1.modules.len());
+    let mut canonical = String::with_capacity(2048);
+
+    for (m1, mp) in d1.modules.iter().zip(dp.modules.iter()) {
+        let bit_exact = m1.invariant_sha256 == mp.invariant_sha256;
+        let headline_match = m1.headline == mp.headline;
+        let metric_count_match = m1.metric_count == mp.metric_count;
+        let sp = m1.elapsed_ms.max(0.01) / mp.elapsed_ms.max(0.01);
+        canonical.push_str(&format!(
+            "{}|{}|{}|{}\n",
+            m1.code, bit_exact, m1.invariant_sha256, mp.invariant_sha256
+        ));
+        rows.push(DeterminismAuditRow {
+            module_code: m1.code.clone(),
+            short_name: m1.short_name.clone(),
+            domain: m1.domain.clone(),
+            single_thread_ms: m1.elapsed_ms,
+            parallel_thread_ms: mp.elapsed_ms,
+            speedup: sp,
+            single_thread_sha256: m1.invariant_sha256.clone(),
+            parallel_thread_sha256: mp.invariant_sha256.clone(),
+            bit_exact_match: bit_exact,
+            headline_match,
+            metric_count_match,
+        });
+    }
+
+    let modules_tested = rows.len();
+    let bit_exact_matches = rows.iter().filter(|r| r.bit_exact_match).count();
+    let mismatches = modules_tested.saturating_sub(bit_exact_matches);
+    let mean_speedup = if rows.is_empty() {
+        1.0
+    } else {
+        rows.iter().map(|r| r.speedup).sum::<f64>() / (rows.len() as f64)
+    };
+    let audit_sha256 = sha256_hex(canonical.as_bytes());
+
+    DeterminismAuditReport {
+        schema_version: "1.0".to_string(),
+        app: "principia-studio".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        parallel_threads: pt,
+        modules_tested,
+        bit_exact_matches,
+        mismatches,
+        all_deterministic: mismatches == 0 && modules_tested == ModuleId::ALL.len(),
+        mean_speedup,
+        audit_sha256,
+        rows,
+    }
+}
+
+pub fn determinism_audit_to_json(report: &DeterminismAuditReport) -> Result<String, String> {
+    serde_json::to_string_pretty(report).map_err(|e| format!("Determinism JSON error: {e}"))
+}
+
+pub fn determinism_audit_to_csv(report: &DeterminismAuditReport) -> String {
+    let mut lines = Vec::with_capacity(1 + report.rows.len());
+    lines.push(
+        "module_code,short_name,domain,single_thread_ms,parallel_thread_ms,speedup,bit_exact_match,headline_match,metric_count_match,single_thread_sha256,parallel_thread_sha256"
+            .to_string(),
+    );
+    for r in &report.rows {
+        lines.push(format!(
+            "{},{},{},{:.3},{:.3},{:.3},{},{},{},{},{}",
+            csv_escape(&r.module_code),
+            csv_escape(&r.short_name),
+            csv_escape(&r.domain),
+            r.single_thread_ms,
+            r.parallel_thread_ms,
+            r.speedup,
+            r.bit_exact_match,
+            r.headline_match,
+            r.metric_count_match,
+            csv_escape(&r.single_thread_sha256),
+            csv_escape(&r.parallel_thread_sha256),
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +780,7 @@ mod tests {
                     elapsed_ms: 100.0 / sp,
                     speedup: sp,
                     parallel_efficiency_pct: (sp / (p as f64)) * 100.0,
+                    karp_flatt_serial_fraction: if p > 1 { s_true } else { 0.0 },
                 }
             })
             .collect();
@@ -671,5 +806,35 @@ mod tests {
         let csv = preset_sweep_to_csv(&rep);
         assert_eq!(csv.lines().count(), 89);
         assert!(csv.starts_with("module_code,preset_index,passed,metric_count,elapsed_ms,headline"));
+    }
+
+    #[test]
+    fn determinism_audit_verifies_bit_exact_thread_invariance_across_22_modules() {
+        let rep = run_determinism_audit(4);
+        assert_eq!(rep.modules_tested, 22);
+        assert_eq!(rep.bit_exact_matches, 22);
+        assert_eq!(rep.mismatches, 0);
+        assert!(rep.all_deterministic);
+        assert_eq!(rep.audit_sha256.len(), 64);
+
+        let json = determinism_audit_to_json(&rep).expect("determinism json");
+        let parsed: DeterminismAuditReport =
+            serde_json::from_str(&json).expect("parse determinism json");
+        assert_eq!(parsed.audit_sha256, rep.audit_sha256);
+
+        let csv = determinism_audit_to_csv(&rep);
+        assert_eq!(csv.lines().count(), 23);
+        assert!(csv.starts_with("module_code,short_name,domain,single_thread_ms"));
+    }
+
+    #[test]
+    fn scaling_benchmark_reports_karp_flatt_and_gustafson_metrics() {
+        let rep = run_module_scaling_benchmark(ModuleId::N1PrimeSieve, 4);
+        assert!(rep.rows.len() >= 2);
+        assert!((rep.rows[0].karp_flatt_serial_fraction - 0.0).abs() < 1e-12);
+        assert!(rep.gustafson_scaled_speedup >= 1.0);
+        let csv = scaling_report_to_csv(&rep);
+        assert!(csv.contains("karp_flatt_serial_fraction"));
+        assert!(csv.contains("gustafson_scaled_speedup"));
     }
 }
