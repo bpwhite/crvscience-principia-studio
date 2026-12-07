@@ -10,8 +10,9 @@
 //! - `F1` Keyboard Shortcuts & CLI Reference Modal + About Modal
 
 use crate::digest::{
-    build_cross_domain_digest, determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv,
-    digest_to_json, preset_sweep_to_csv, preset_sweep_to_json, run_determinism_audit,
+    build_cross_domain_digest, convergence_audit_to_csv, convergence_audit_to_json,
+    determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv, digest_to_json,
+    preset_sweep_to_csv, preset_sweep_to_json, run_convergence_audit, run_determinism_audit,
     run_module_scaling_benchmark, run_preset_sweep_report, scaling_report_to_csv,
     scaling_report_to_json, ModuleScalingReport, ScalingBenchmarkRow,
 };
@@ -279,6 +280,33 @@ impl PrincipiaApp {
         }
     }
 
+    fn export_convergence_audit_json(&mut self) {
+        let report = run_convergence_audit(self.params.threads.max(1));
+        let path = "principia_convergence_audit.json";
+        if let Ok(json) = convergence_audit_to_json(&report) {
+            if fs::write(path, json).is_ok() {
+                self.status_banner = format!(
+                    "Saved Convergence Audit JSON ({}/{} passed, SHA-256 {}...) to `{path}`",
+                    report.series_passed,
+                    report.series_tested,
+                    &report.audit_sha256[..12]
+                );
+            }
+        }
+    }
+
+    fn export_convergence_audit_csv(&mut self) {
+        let report = run_convergence_audit(self.params.threads.max(1));
+        let path = "principia_convergence_audit.csv";
+        let csv = convergence_audit_to_csv(&report);
+        if fs::write(path, csv).is_ok() {
+            self.status_banner = format!(
+                "Saved Convergence Audit CSV ({}/{} passed) to `{path}`",
+                report.series_passed, report.series_tested
+            );
+        }
+    }
+
     fn export_svg_current(&mut self) {
         if let Some(ref rep) = self.latest_report {
             let path = format!("{}_view.svg", rep.module.code());
@@ -476,6 +504,15 @@ impl PrincipiaApp {
                     }
                     if ui.button("Export Determinism Audit 1T vs NT (.CSV)").clicked() {
                         self.export_determinism_audit_csv();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Export Convergence & Order-of-Accuracy Audit (.JSON)").clicked() {
+                        self.export_convergence_audit_json();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export Convergence & Order-of-Accuracy Audit (.CSV)").clicked() {
+                        self.export_convergence_audit_csv();
                         ui.close_menu();
                     }
                 });

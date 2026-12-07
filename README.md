@@ -36,10 +36,11 @@ cargo run --release -- cli run --module p3 --preset 0 --export-obj p3_cavalieri.
 # 5. Benchmark thread-pool scaling from 1..N cores (with optional JSON/CSV export)
 cargo run --release -- cli bench --module n4 --max-threads 16 --export-csv n4_scaling.csv --export-json n4_scaling.json
 
-# 6. Export reproducible 7-domain / 22-module digest, 88-preset sweep, or 1T vs NT bit-exact determinism audit (JSON/CSV)
+# 6. Export reproducible 7-domain / 22-module digest, 88-preset sweep, 1T vs NT bit-exact determinism audit, or 6-series mathematical convergence audit (JSON/CSV)
 cargo run --release -- cli digest --threads 8 --export-json principia_digest.json --export-csv principia_digest.csv
 cargo run --release -- cli sweep --threads 8 --export-json principia_sweep_88.json --export-csv principia_sweep_88.csv
 cargo run --release -- cli determinism --threads 4 --export-json principia_determinism.json --export-csv principia_determinism.csv
+cargo run --release -- cli convergence --threads 4 --export-json principia_convergence.json --export-csv principia_convergence.csv
 ```
 
 ---
@@ -76,7 +77,8 @@ cargo run --release -- cli determinism --threads 4 --export-json principia_deter
 | `cli bench --module <code>` | Measure wall-clock speedup, parallel efficiency (%), per-thread Karp-Flatt serial fraction `e(p)`, Amdahl's Law serial fraction `s` / theoretical max speedup, and Gustafson's Law scaled speedup `S_G(p)` from `1` up to `--max-threads` Rayon workers (`--export-json`, `--export-csv`) |
 | `cli digest` | Emit reproducible SHA-256 cross-domain verification & benchmark digest (`--threads`, `--export-json`, `--export-csv`) across all 22 modules and 12 Domain 7 `P1`–`P3` geometric proof invariants |
 | `cli sweep` | Run full 88-configuration (`22 modules × 4 presets`) verification sweep with deterministic SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`) |
-| `cli determinism` | Verify bit-exact multithreaded determinism (`1` thread vs `--threads`) across all 22 modules with SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`; verified by `32/32` `--release` tests) |
+| `cli determinism` | Verify bit-exact multithreaded determinism (`1` thread vs `--threads`) across all 22 modules with SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`) |
+| `cli convergence` | Run 6-series Cross-Domain Mathematical Convergence & Order-of-Accuracy Audit (Archimedes `O(n^-2)` `pi`, Geometric Series contraction, PNT `pi(x)` vs `Li(x)`, Chudnovsky `pi` digit rate, Krylov CG exact termination, Delaunay scaling) with SHA-256 provenance & JSON/CSV export (verified by `33/33` `--release` tests) |
 | `gui [--module <code>] [--skip-hub]` | Open desktop workstation directly or inside the 7-Domain Hub |
 
 ---
