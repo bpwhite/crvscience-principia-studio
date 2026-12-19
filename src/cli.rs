@@ -6,8 +6,9 @@ use crate::digest::{
     build_cross_domain_digest, convergence_audit_to_csv, convergence_audit_to_json,
     determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv, digest_to_json,
     preset_sweep_to_csv, preset_sweep_to_json, run_convergence_audit, run_determinism_audit,
-    run_module_scaling_benchmark, run_preset_sweep_report, scaling_report_to_csv,
-    scaling_report_to_json,
+    run_module_scaling_benchmark, run_preset_sweep_report, run_theorem_invariants_audit,
+    scaling_report_to_csv, scaling_report_to_json, theorem_invariants_to_csv,
+    theorem_invariants_to_json,
 };
 use crate::render3d::{export_report_svg, export_scene3d_obj};
 use crate::{execute_module, DomainCategory, ExplorerParams, ModuleId};
@@ -152,6 +153,18 @@ pub enum CliAction {
         #[arg(long)]
         export_json: Option<PathBuf>,
         /// Export RFC 4180 convergence audit CSV
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+    /// Run 10-theorem Cross-Domain Mathematical Invariant & Soundness Audit across all 7 domains (JSON / CSV)
+    Invariants {
+        /// Worker threads (`1..32`, default `4`)
+        #[arg(short, long, default_value_t = 4)]
+        threads: usize,
+        /// Export full theorem-invariants audit JSON
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+        /// Export RFC 4180 theorem-invariants audit CSV
         #[arg(long)]
         export_csv: Option<PathBuf>,
     },
@@ -449,6 +462,52 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
             }
             if !report.all_passed {
                 return Err("Convergence audit detected one or more failed accuracy laws!".into());
+            }
+            Ok(())
+        }
+        CliAction::Invariants {
+            threads,
+            export_json,
+            export_csv,
+        } => {
+            let report = run_theorem_invariants_audit(threads);
+            println!(
+                "Principia Studio v{} Cross-Domain Theorem & Invariant Audit: {}/{} PASSED (max residual {:.2e}) | SHA-256: {}",
+                report.version,
+                report.theorems_passed,
+                report.theorems_tested,
+                report.max_residual,
+                report.audit_sha256
+            );
+            for r in &report.rows {
+                println!(
+                    "  [{}] {:<16} | {:<20} | res={:.2e} | {}",
+                    if r.passed { "PASS" } else { "FAIL" },
+                    r.invariant_id,
+                    r.domain,
+                    r.residual,
+                    r.detail
+                );
+            }
+            if let Some(json_path) = export_json {
+                let json = theorem_invariants_to_json(&report)?;
+                fs::write(&json_path, json).map_err(|e| {
+                    format!("Failed writing invariants JSON to {:?}: {e}", json_path)
+                })?;
+                println!("  [Saved Invariants JSON] {:?}", json_path);
+            }
+            if let Some(csv_path) = export_csv {
+                let csv = theorem_invariants_to_csv(&report);
+                fs::write(&csv_path, csv).map_err(|e| {
+                    format!("Failed writing invariants CSV to {:?}: {e}", csv_path)
+                })?;
+                println!("  [Saved Invariants CSV] {:?}", csv_path);
+            }
+            if !report.all_passed {
+                return Err(
+                    "Theorem invariants audit detected one or more failed mathematical invariants!"
+                        .into(),
+                );
             }
             Ok(())
         }

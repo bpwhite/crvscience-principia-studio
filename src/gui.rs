@@ -13,8 +13,10 @@ use crate::digest::{
     build_cross_domain_digest, convergence_audit_to_csv, convergence_audit_to_json,
     determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv, digest_to_json,
     preset_sweep_to_csv, preset_sweep_to_json, run_convergence_audit, run_determinism_audit,
-    run_module_scaling_benchmark, run_preset_sweep_report, scaling_report_to_csv,
-    scaling_report_to_json, ModuleScalingReport, ScalingBenchmarkRow,
+    run_module_scaling_benchmark, run_preset_sweep_report, run_theorem_invariants_audit,
+    scaling_report_to_csv, scaling_report_to_json, theorem_invariants_to_csv,
+    theorem_invariants_to_json, ModuleScalingReport, ScalingBenchmarkRow,
+    TheoremInvariantsAuditReport,
 };
 use crate::render3d::{
     export_report_svg, export_scene3d_obj, scene3d_normalization_scale, shade_color, Camera3D,
@@ -48,12 +50,21 @@ pub enum AppScreen {
 enum PaletteAction {
     SelectModule(ModuleId),
     RunBench,
+    RunInvariantsModal,
     ExportSvg,
     ExportObj,
     ExportDigestJson,
     ExportDigestCsv,
     ExportScalingCsv,
     ExportScalingJson,
+    ExportPresetSweepJson,
+    ExportPresetSweepCsv,
+    ExportDeterminismJson,
+    ExportDeterminismCsv,
+    ExportConvergenceJson,
+    ExportConvergenceCsv,
+    ExportInvariantsJson,
+    ExportInvariantsCsv,
     ToggleZen,
 }
 
@@ -73,6 +84,8 @@ pub struct PrincipiaApp {
     pub show_bench_modal: bool,
     pub bench_rows: Vec<ScalingBenchmarkRow>,
     pub last_scaling_report: Option<ModuleScalingReport>,
+    pub show_invariants_modal: bool,
+    pub last_invariants_report: Option<TheoremInvariantsAuditReport>,
     pub show_shortcuts_modal: bool,
     pub show_about_modal: bool,
     pub latest_report: Option<ComputationReport>,
@@ -140,6 +153,8 @@ impl PrincipiaApp {
             show_bench_modal: false,
             bench_rows: Vec::new(),
             last_scaling_report: None,
+            show_invariants_modal: false,
+            last_invariants_report: None,
             show_shortcuts_modal: false,
             show_about_modal: false,
             latest_report: None,
@@ -305,6 +320,54 @@ impl PrincipiaApp {
                 report.series_passed, report.series_tested
             );
         }
+    }
+
+    fn run_invariants_modal(&mut self) {
+        let report = run_theorem_invariants_audit(self.params.threads.max(1));
+        self.status_banner = format!(
+            "Theorem Invariants Audit: {}/{} passed (max residual {:.2e}, SHA-256 {}...).",
+            report.theorems_passed,
+            report.theorems_tested,
+            report.max_residual,
+            &report.audit_sha256[..12]
+        );
+        self.last_invariants_report = Some(report);
+        self.show_invariants_modal = true;
+    }
+
+    fn export_invariants_audit_json(&mut self) {
+        let report = self
+            .last_invariants_report
+            .clone()
+            .unwrap_or_else(|| run_theorem_invariants_audit(self.params.threads.max(1)));
+        let path = "principia_theorem_invariants_audit.json";
+        if let Ok(json) = theorem_invariants_to_json(&report) {
+            if fs::write(path, json).is_ok() {
+                self.status_banner = format!(
+                    "Saved Theorem Invariants Audit JSON ({}/{} passed, SHA-256 {}...) to `{path}`",
+                    report.theorems_passed,
+                    report.theorems_tested,
+                    &report.audit_sha256[..12]
+                );
+            }
+        }
+        self.last_invariants_report = Some(report);
+    }
+
+    fn export_invariants_audit_csv(&mut self) {
+        let report = self
+            .last_invariants_report
+            .clone()
+            .unwrap_or_else(|| run_theorem_invariants_audit(self.params.threads.max(1)));
+        let path = "principia_theorem_invariants_audit.csv";
+        let csv = theorem_invariants_to_csv(&report);
+        if fs::write(path, csv).is_ok() {
+            self.status_banner = format!(
+                "Saved Theorem Invariants Audit CSV ({}/{} passed) to `{path}`",
+                report.theorems_passed, report.theorems_tested
+            );
+        }
+        self.last_invariants_report = Some(report);
     }
 
     fn export_svg_current(&mut self) {
@@ -515,6 +578,15 @@ impl PrincipiaApp {
                         self.export_convergence_audit_csv();
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("Export 10-Theorem Cross-Domain Invariants Audit (.JSON)").clicked() {
+                        self.export_invariants_audit_json();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export 10-Theorem Cross-Domain Invariants Audit (.CSV)").clicked() {
+                        self.export_invariants_audit_csv();
+                        ui.close_menu();
+                    }
                 });
                 ui.separator();
                 if ui.button("Quit Workstation").clicked() {
@@ -602,6 +674,10 @@ impl PrincipiaApp {
                 ui.separator();
                 if ui.button("Multithreaded Scaling Benchmark... (B)").clicked() {
                     self.run_scaling_benchmark();
+                    ui.close_menu();
+                }
+                if ui.button("Cross-Domain Theorem & Invariant Audit... (I)").clicked() {
+                    self.run_invariants_modal();
                     ui.close_menu();
                 }
             });
@@ -766,6 +842,11 @@ impl PrincipiaApp {
                     PaletteAction::RunBench,
                 ),
                 (
+                    "[Action] Run 10-Theorem Cross-Domain Invariants Audit Modal (I)",
+                    "invariants theorem audit verify soundness carmichael ramsey jones svd",
+                    PaletteAction::RunInvariantsModal,
+                ),
+                (
                     "[Action] Export Current Visualization (.SVG)",
                     "export svg vector plot",
                     PaletteAction::ExportSvg,
@@ -794,6 +875,46 @@ impl PrincipiaApp {
                     "[Action] Export Thread Scaling Benchmark (.JSON)",
                     "export scaling benchmark json efficiency",
                     PaletteAction::ExportScalingJson,
+                ),
+                (
+                    "[Action] Export 88-Preset Verification Sweep (.JSON)",
+                    "export sweep 88 preset json verification",
+                    PaletteAction::ExportPresetSweepJson,
+                ),
+                (
+                    "[Action] Export 88-Preset Verification Sweep (.CSV)",
+                    "export sweep 88 preset csv verification",
+                    PaletteAction::ExportPresetSweepCsv,
+                ),
+                (
+                    "[Action] Export 1T vs NT Determinism Audit (.JSON)",
+                    "export determinism bit exact threads json",
+                    PaletteAction::ExportDeterminismJson,
+                ),
+                (
+                    "[Action] Export 1T vs NT Determinism Audit (.CSV)",
+                    "export determinism bit exact threads csv",
+                    PaletteAction::ExportDeterminismCsv,
+                ),
+                (
+                    "[Action] Export 6-Series Convergence Audit (.JSON)",
+                    "export convergence order accuracy json",
+                    PaletteAction::ExportConvergenceJson,
+                ),
+                (
+                    "[Action] Export 6-Series Convergence Audit (.CSV)",
+                    "export convergence order accuracy csv",
+                    PaletteAction::ExportConvergenceCsv,
+                ),
+                (
+                    "[Action] Export 10-Theorem Cross-Domain Invariants Audit (.JSON)",
+                    "export invariants theorem soundness json",
+                    PaletteAction::ExportInvariantsJson,
+                ),
+                (
+                    "[Action] Export 10-Theorem Cross-Domain Invariants Audit (.CSV)",
+                    "export invariants theorem soundness csv",
+                    PaletteAction::ExportInvariantsCsv,
                 ),
                 (
                     "[View] Toggle Zen Full-Canvas Mode (Z)",
@@ -882,12 +1003,21 @@ impl PrincipiaApp {
                 match act {
                     PaletteAction::SelectModule(m) => self.select_module(m),
                     PaletteAction::RunBench => self.run_scaling_benchmark(),
+                    PaletteAction::RunInvariantsModal => self.run_invariants_modal(),
                     PaletteAction::ExportSvg => self.export_svg_current(),
                     PaletteAction::ExportObj => self.export_obj_current(),
                     PaletteAction::ExportDigestJson => self.export_cross_domain_digest_json(),
                     PaletteAction::ExportDigestCsv => self.export_cross_domain_digest_csv(),
                     PaletteAction::ExportScalingCsv => self.export_scaling_benchmark_csv(),
                     PaletteAction::ExportScalingJson => self.export_scaling_benchmark_json(),
+                    PaletteAction::ExportPresetSweepJson => self.export_preset_sweep_json(),
+                    PaletteAction::ExportPresetSweepCsv => self.export_preset_sweep_csv(),
+                    PaletteAction::ExportDeterminismJson => self.export_determinism_audit_json(),
+                    PaletteAction::ExportDeterminismCsv => self.export_determinism_audit_csv(),
+                    PaletteAction::ExportConvergenceJson => self.export_convergence_audit_json(),
+                    PaletteAction::ExportConvergenceCsv => self.export_convergence_audit_csv(),
+                    PaletteAction::ExportInvariantsJson => self.export_invariants_audit_json(),
+                    PaletteAction::ExportInvariantsCsv => self.export_invariants_audit_csv(),
                     PaletteAction::ToggleZen => {
                         self.zen_mode = !self.zen_mode;
                         self.screen = AppScreen::Workstation;
@@ -970,6 +1100,97 @@ impl PrincipiaApp {
             }
         }
 
+        // 2b. Cross-Domain Theorem & Invariant Verification Modal (I)
+        if self.show_invariants_modal {
+            let mut open = self.show_invariants_modal;
+            let mut rerun = false;
+            let mut export_csv = false;
+            let mut export_json = false;
+            let report_snap = self.last_invariants_report.clone();
+
+            egui::Window::new("Cross-Domain Mathematical Theorem & Invariant Audit (I)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(720.0)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    if let Some(ref rep) = report_snap {
+                        let status_color = if rep.all_passed {
+                            Color32::from_rgb(52, 211, 153)
+                        } else {
+                            Color32::from_rgb(251, 113, 133)
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Result: {}/{} Theorems Passed | Max Residual: {:.2e} | SHA-256: {}...",
+                                rep.theorems_passed,
+                                rep.theorems_tested,
+                                rep.max_residual,
+                                &rep.audit_sha256[..16]
+                            ))
+                            .strong()
+                            .monospace()
+                            .color(status_color),
+                        );
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                            egui::Grid::new("invariants_grid").striped(true).show(ui, |ui| {
+                                ui.strong("Status");
+                                ui.strong("ID");
+                                ui.strong("Domain");
+                                ui.strong("Residual");
+                                ui.strong("Verification Detail");
+                                ui.end_row();
+                                for r in &rep.rows {
+                                    let badge_color = if r.passed {
+                                        Color32::from_rgb(52, 211, 153)
+                                    } else {
+                                        Color32::from_rgb(251, 113, 133)
+                                    };
+                                    ui.label(
+                                        RichText::new(if r.passed { "PASS" } else { "FAIL" })
+                                            .strong()
+                                            .monospace()
+                                            .color(badge_color),
+                                    );
+                                    ui.monospace(&r.invariant_id);
+                                    ui.label(&r.domain);
+                                    ui.monospace(format!("{:.2e}", r.residual));
+                                    ui.label(&r.detail);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    } else {
+                        ui.label("Click Re-Run Audit to execute all 10 cross-domain theorems.");
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Re-Run 10-Theorem Audit").clicked() {
+                            rerun = true;
+                        }
+                        if ui.button("Export Invariants CSV").clicked() {
+                            export_csv = true;
+                        }
+                        if ui.button("Export Invariants JSON").clicked() {
+                            export_json = true;
+                        }
+                    });
+                });
+
+            self.show_invariants_modal = open;
+            if rerun {
+                self.run_invariants_modal();
+            }
+            if export_csv {
+                self.export_invariants_audit_csv();
+            }
+            if export_json {
+                self.export_invariants_audit_json();
+            }
+        }
+
         // 3. F1 Keyboard Shortcuts & CLI Reference Modal
         if self.show_shortcuts_modal {
             let mut open = self.show_shortcuts_modal;
@@ -989,6 +1210,7 @@ impl PrincipiaApp {
                             ("O / R", "Toggle Calm 3D Auto-Orbit / Reset 3D Camera"),
                             ("Space", "Re-dispatch multithreaded Rayon computation"),
                             ("B", "Run 1..N thread scaling benchmark sweep"),
+                            ("I", "Run 10-theorem Cross-Domain Invariant & Soundness Audit modal"),
                             ("F5 / F9", "Quick-Save / Quick-Load SQLite WAL Workset Slot 1"),
                             ("F1 / Esc", "Open Shortcuts Guide / Close active modal"),
                         ] {
@@ -1415,6 +1637,7 @@ impl eframe::App for PrincipiaApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_command_palette = false;
             self.show_bench_modal = false;
+            self.show_invariants_modal = false;
             self.show_shortcuts_modal = false;
             self.show_about_modal = false;
         }
@@ -1448,6 +1671,9 @@ impl eframe::App for PrincipiaApp {
             }
             if ctx.input(|i| i.key_pressed(Key::B)) {
                 self.run_scaling_benchmark();
+            }
+            if ctx.input(|i| i.key_pressed(Key::I)) {
+                self.run_invariants_modal();
             }
             if ctx.input(|i| i.key_pressed(Key::Num2)) {
                 self.show_3d_mode = false;
