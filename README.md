@@ -36,12 +36,13 @@ cargo run --release -- cli run --module p3 --preset 0 --export-obj p3_cavalieri.
 # 5. Benchmark thread-pool scaling from 1..N cores (with optional JSON/CSV export)
 cargo run --release -- cli bench --module n4 --max-threads 16 --export-csv n4_scaling.csv --export-json n4_scaling.json
 
-# 6. Export reproducible 7-domain / 22-module digest, 88-preset sweep, 1T vs NT bit-exact determinism audit, 6-series mathematical convergence audit, or 10-theorem cross-domain invariants audit (JSON/CSV)
+# 6. Export reproducible 7-domain / 22-module digest, 88-preset sweep, 1T vs NT bit-exact determinism audit, 6-series mathematical convergence audit, 10-theorem cross-domain invariants audit, or 7-domain algorithmic complexity & Big-O scaling audit (JSON/CSV)
 cargo run --release -- cli digest --threads 8 --export-json principia_digest.json --export-csv principia_digest.csv
 cargo run --release -- cli sweep --threads 8 --export-json principia_sweep_88.json --export-csv principia_sweep_88.csv
 cargo run --release -- cli determinism --threads 4 --export-json principia_determinism.json --export-csv principia_determinism.csv
 cargo run --release -- cli convergence --threads 4 --export-json principia_convergence.json --export-csv principia_convergence.csv
 cargo run --release -- cli invariants --threads 4 --export-json principia_invariants.json --export-csv principia_invariants.csv
+cargo run --release -- cli complexity --threads 4 --export-json principia_complexity.json --export-csv principia_complexity.csv
 ```
 
 ---
@@ -52,7 +53,7 @@ cargo run --release -- cli invariants --threads 4 --export-json principia_invari
   - `File`: Toggle Domain Launcher Hub (`H`), Reset Module Defaults, Save/Load SQLite Workset Slots `1..4` (`F5`/`F9`), Export `.SVG` / `.OBJ` / `.JSON` / `.pworkset.json`, Quit.
   - `Domains`: Cascading submenus across all 7 mathematical domains and 22 modules (`[2D]` / `[3D]`).
   - `View`: Switch `3D Viewport` (`3`) / `2D Plot` (`2`), `Zen Full-Canvas Mode` (`Z`), show/hide Left Navigator & Right Inspector docks, `Calm Auto-Orbit` (`O`), `Reset 3D Camera` (`R`).
-  - `Compute`: Re-Run Parallel Compute (`Space`), `Ctrl+K` Fuzzy Command Palette (`Up`/`Down`/`Enter` keyboard navigation across all 22 modules, modal audits & JSON/CSV exports), Worker Thread Pool presets (`1..32`), `Multithreaded Scaling Benchmark` (`B`, with `Parallel Efficiency %` + CSV/JSON exports), `Cross-Domain Theorem & Invariant Audit` (`I`, 10-theorem soundness table + CSV/JSON exports).
+  - `Compute`: Re-Run Parallel Compute (`Space`), `Ctrl+K` Fuzzy Command Palette (`Up`/`Down`/`Enter` keyboard navigation across all 22 modules, modal audits & JSON/CSV exports), Worker Thread Pool presets (`1..32`), `Multithreaded Scaling Benchmark` (`B`, with `Parallel Efficiency %` + CSV/JSON exports), `Cross-Domain Theorem & Invariant Audit` (`I`, 10-theorem soundness table + CSV/JSON exports), `7-Domain Algorithmic Complexity Profiler` (`C`, empirical Big-O log-log power-law regression table + CSV/JSON exports).
   - `Help`: `F1` Keyboard Shortcuts & CLI Quick Reference modal, Copy CLI Command, About Principia Studio `v1.2.0`.
 
 ---
@@ -69,6 +70,7 @@ cargo run --release -- cli invariants --threads 4 --export-json principia_invari
 | `Space` | Re-run parallel Rayon compute |
 | `B` | Run 1..N thread scaling benchmark modal |
 | `I` | Run 10-theorem Cross-Domain Invariant & Soundness Audit modal |
+| `C` | Run 7-domain Algorithmic Complexity & Big-O Scaling Profiler modal |
 | `F5` / `F9` | Quick-Save / Quick-Load SQLite WAL Workset Slot 1 |
 | `F1` / `Esc` | Open Shortcuts Guide / Close active modal |
 
@@ -81,7 +83,8 @@ cargo run --release -- cli invariants --threads 4 --export-json principia_invari
 | `cli sweep` | Run full 88-configuration (`22 modules × 4 presets`) verification sweep with deterministic SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`) |
 | `cli determinism` | Verify bit-exact multithreaded determinism (`1` thread vs `--threads`) across all 22 modules with SHA-256 provenance and JSON/CSV export (`--threads`, `--export-json`, `--export-csv`) |
 | `cli convergence` | Run 6-series Cross-Domain Mathematical Convergence & Order-of-Accuracy Audit (Archimedes `O(n^-2)` `pi`, Geometric Series contraction, PNT `pi(x)` vs `Li(x)`, Chudnovsky `pi` digit rate, Krylov CG exact termination, Delaunay scaling) with SHA-256 provenance & JSON/CSV export |
-| `cli invariants` | Run 10-theorem Cross-Domain Mathematical Invariant & Soundness Audit across all 7 domains (Carmichael pseudoprime rejection, prime factorization & BSGS DLP, Gentzen LK soundness/completeness, Ramsey `R(3,3)=6` SAT/UNSAT, symbolic FTC round-trip, Jacobi SVD orthogonality/reconstruction, TSP BnB & Primal Simplex optimality, OEIS `A000105`/`A000315`/`A000088` counts, Kauffman/Jones chirality & amphichirality, and all 12 Domain 7 `P1`–`P3` proof invariants) with SHA-256 provenance & JSON/CSV export (verified by `34/34` `--release` tests) |
+| `cli invariants` | Run 10-theorem Cross-Domain Mathematical Invariant & Soundness Audit across all 7 domains (Carmichael pseudoprime rejection, prime factorization & BSGS DLP, Gentzen LK soundness/completeness, Ramsey `R(3,3)=6` SAT/UNSAT, symbolic FTC round-trip, Jacobi SVD orthogonality/reconstruction, TSP BnB & Primal Simplex optimality, OEIS `A000105`/`A000315`/`A000088` counts, Kauffman/Jones chirality & amphichirality, and all 12 Domain 7 `P1`–`P3` proof invariants) with SHA-256 provenance & JSON/CSV export |
+| `cli complexity` | Run 7-Domain Algorithmic Complexity & Empirical Big-O Scaling Law Profiler (`N1` Segmented Sieve `O(N log log N)`, `F2` Ramsey CDCL `O(n^3)` clauses, `S1` Symbolic AST differentiation `O(d)`, `D3` Jacobi SVD `O(n^3)`, `C1` Exact TSP BnB vs 2-Opt SA, `G1` Bowyer-Watson Delaunay/Voronoi `O(n)`, and `P2` Archimedes polygon exhaustion `O(n^-2)`) with OLS log-log power-law exponents (`alpha`, `R^2`), deterministic SHA-256 provenance & JSON/CSV export (verified by `36/36` `--release` tests) |
 | `gui [--module <code>] [--skip-hub]` | Open desktop workstation directly or inside the 7-Domain Hub |
 
 ---

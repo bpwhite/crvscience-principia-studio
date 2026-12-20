@@ -10,12 +10,13 @@
 //! - `F1` Keyboard Shortcuts & CLI Reference Modal + About Modal
 
 use crate::digest::{
-    build_cross_domain_digest, convergence_audit_to_csv, convergence_audit_to_json,
-    determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv, digest_to_json,
-    preset_sweep_to_csv, preset_sweep_to_json, run_convergence_audit, run_determinism_audit,
+    build_cross_domain_digest, complexity_audit_to_csv, complexity_audit_to_json,
+    convergence_audit_to_csv, convergence_audit_to_json, determinism_audit_to_csv,
+    determinism_audit_to_json, digest_to_csv, digest_to_json, preset_sweep_to_csv,
+    preset_sweep_to_json, run_complexity_audit, run_convergence_audit, run_determinism_audit,
     run_module_scaling_benchmark, run_preset_sweep_report, run_theorem_invariants_audit,
     scaling_report_to_csv, scaling_report_to_json, theorem_invariants_to_csv,
-    theorem_invariants_to_json, ModuleScalingReport, ScalingBenchmarkRow,
+    theorem_invariants_to_json, ComplexityAuditReport, ModuleScalingReport, ScalingBenchmarkRow,
     TheoremInvariantsAuditReport,
 };
 use crate::render3d::{
@@ -51,6 +52,7 @@ enum PaletteAction {
     SelectModule(ModuleId),
     RunBench,
     RunInvariantsModal,
+    RunComplexityModal,
     ExportSvg,
     ExportObj,
     ExportDigestJson,
@@ -65,6 +67,8 @@ enum PaletteAction {
     ExportConvergenceCsv,
     ExportInvariantsJson,
     ExportInvariantsCsv,
+    ExportComplexityJson,
+    ExportComplexityCsv,
     ToggleZen,
 }
 
@@ -86,6 +90,8 @@ pub struct PrincipiaApp {
     pub last_scaling_report: Option<ModuleScalingReport>,
     pub show_invariants_modal: bool,
     pub last_invariants_report: Option<TheoremInvariantsAuditReport>,
+    pub show_complexity_modal: bool,
+    pub last_complexity_report: Option<ComplexityAuditReport>,
     pub show_shortcuts_modal: bool,
     pub show_about_modal: bool,
     pub latest_report: Option<ComputationReport>,
@@ -155,6 +161,8 @@ impl PrincipiaApp {
             last_scaling_report: None,
             show_invariants_modal: false,
             last_invariants_report: None,
+            show_complexity_modal: false,
+            last_complexity_report: None,
             show_shortcuts_modal: false,
             show_about_modal: false,
             latest_report: None,
@@ -368,6 +376,54 @@ impl PrincipiaApp {
             );
         }
         self.last_invariants_report = Some(report);
+    }
+
+    fn run_complexity_modal(&mut self) {
+        let report = run_complexity_audit(self.params.threads.max(1));
+        self.status_banner = format!(
+            "7-Domain Complexity Profiler: {}/{} passed ({:.2} ms, SHA-256 {}...).",
+            report.series_passed,
+            report.series_tested,
+            report.total_elapsed_ms,
+            &report.audit_sha256[..12]
+        );
+        self.last_complexity_report = Some(report);
+        self.show_complexity_modal = true;
+    }
+
+    fn export_complexity_audit_json(&mut self) {
+        let report = self
+            .last_complexity_report
+            .clone()
+            .unwrap_or_else(|| run_complexity_audit(self.params.threads.max(1)));
+        let path = "principia_complexity_audit.json";
+        if let Ok(json) = complexity_audit_to_json(&report) {
+            if fs::write(path, json).is_ok() {
+                self.status_banner = format!(
+                    "Saved 7-Domain Complexity Audit JSON ({}/{} passed, SHA-256 {}...) to `{path}`",
+                    report.series_passed,
+                    report.series_tested,
+                    &report.audit_sha256[..12]
+                );
+            }
+        }
+        self.last_complexity_report = Some(report);
+    }
+
+    fn export_complexity_audit_csv(&mut self) {
+        let report = self
+            .last_complexity_report
+            .clone()
+            .unwrap_or_else(|| run_complexity_audit(self.params.threads.max(1)));
+        let path = "principia_complexity_audit.csv";
+        let csv = complexity_audit_to_csv(&report);
+        if fs::write(path, csv).is_ok() {
+            self.status_banner = format!(
+                "Saved 7-Domain Complexity Audit CSV ({}/{} passed) to `{path}`",
+                report.series_passed, report.series_tested
+            );
+        }
+        self.last_complexity_report = Some(report);
     }
 
     fn export_svg_current(&mut self) {
@@ -587,6 +643,15 @@ impl PrincipiaApp {
                         self.export_invariants_audit_csv();
                         ui.close_menu();
                     }
+                    ui.separator();
+                    if ui.button("Export 7-Domain Algorithmic Complexity Audit (.JSON)").clicked() {
+                        self.export_complexity_audit_json();
+                        ui.close_menu();
+                    }
+                    if ui.button("Export 7-Domain Algorithmic Complexity Audit (.CSV)").clicked() {
+                        self.export_complexity_audit_csv();
+                        ui.close_menu();
+                    }
                 });
                 ui.separator();
                 if ui.button("Quit Workstation").clicked() {
@@ -678,6 +743,10 @@ impl PrincipiaApp {
                 }
                 if ui.button("Cross-Domain Theorem & Invariant Audit... (I)").clicked() {
                     self.run_invariants_modal();
+                    ui.close_menu();
+                }
+                if ui.button("7-Domain Algorithmic Complexity Profiler... (C)").clicked() {
+                    self.run_complexity_modal();
                     ui.close_menu();
                 }
             });
@@ -847,6 +916,11 @@ impl PrincipiaApp {
                     PaletteAction::RunInvariantsModal,
                 ),
                 (
+                    "[Action] Run 7-Domain Algorithmic Complexity & Big-O Profiler Modal (C)",
+                    "complexity big-o scaling power law regression sieve svd tsp delaunay",
+                    PaletteAction::RunComplexityModal,
+                ),
+                (
                     "[Action] Export Current Visualization (.SVG)",
                     "export svg vector plot",
                     PaletteAction::ExportSvg,
@@ -915,6 +989,16 @@ impl PrincipiaApp {
                     "[Action] Export 10-Theorem Cross-Domain Invariants Audit (.CSV)",
                     "export invariants theorem soundness csv",
                     PaletteAction::ExportInvariantsCsv,
+                ),
+                (
+                    "[Action] Export 7-Domain Algorithmic Complexity Audit (.JSON)",
+                    "export complexity big-o scaling power law json",
+                    PaletteAction::ExportComplexityJson,
+                ),
+                (
+                    "[Action] Export 7-Domain Algorithmic Complexity Audit (.CSV)",
+                    "export complexity big-o scaling power law csv",
+                    PaletteAction::ExportComplexityCsv,
                 ),
                 (
                     "[View] Toggle Zen Full-Canvas Mode (Z)",
@@ -1004,6 +1088,7 @@ impl PrincipiaApp {
                     PaletteAction::SelectModule(m) => self.select_module(m),
                     PaletteAction::RunBench => self.run_scaling_benchmark(),
                     PaletteAction::RunInvariantsModal => self.run_invariants_modal(),
+                    PaletteAction::RunComplexityModal => self.run_complexity_modal(),
                     PaletteAction::ExportSvg => self.export_svg_current(),
                     PaletteAction::ExportObj => self.export_obj_current(),
                     PaletteAction::ExportDigestJson => self.export_cross_domain_digest_json(),
@@ -1018,6 +1103,8 @@ impl PrincipiaApp {
                     PaletteAction::ExportConvergenceCsv => self.export_convergence_audit_csv(),
                     PaletteAction::ExportInvariantsJson => self.export_invariants_audit_json(),
                     PaletteAction::ExportInvariantsCsv => self.export_invariants_audit_csv(),
+                    PaletteAction::ExportComplexityJson => self.export_complexity_audit_json(),
+                    PaletteAction::ExportComplexityCsv => self.export_complexity_audit_csv(),
                     PaletteAction::ToggleZen => {
                         self.zen_mode = !self.zen_mode;
                         self.screen = AppScreen::Workstation;
@@ -1191,6 +1278,104 @@ impl PrincipiaApp {
             }
         }
 
+        // 2c. 7-Domain Algorithmic Complexity & Big-O Scaling Profiler Modal (C)
+        if self.show_complexity_modal {
+            let mut open = self.show_complexity_modal;
+            let mut rerun = false;
+            let mut export_csv = false;
+            let mut export_json = false;
+            let report_snap = self.last_complexity_report.clone();
+
+            egui::Window::new("7-Domain Algorithmic Complexity & Big-O Scaling Profiler (C)")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(780.0)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    if let Some(ref rep) = report_snap {
+                        let status_color = if rep.all_passed {
+                            Color32::from_rgb(52, 211, 153)
+                        } else {
+                            Color32::from_rgb(251, 113, 133)
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Result: {}/{} Series Passed across {} Domains | {:.2} ms | SHA-256: {}...",
+                                rep.series_passed,
+                                rep.series_tested,
+                                rep.domains_covered,
+                                rep.total_elapsed_ms,
+                                &rep.audit_sha256[..16]
+                            ))
+                            .strong()
+                            .monospace()
+                            .color(status_color),
+                        );
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                            egui::Grid::new("complexity_grid").striped(true).show(ui, |ui| {
+                                ui.strong("Status");
+                                ui.strong("Series");
+                                ui.strong("Domain");
+                                ui.strong("Theory");
+                                ui.strong("Work alpha");
+                                ui.strong("R^2");
+                                ui.strong("Time alpha");
+                                ui.strong("Summary");
+                                ui.end_row();
+                                for r in &rep.rows {
+                                    let badge_color = if r.passed {
+                                        Color32::from_rgb(52, 211, 153)
+                                    } else {
+                                        Color32::from_rgb(251, 113, 133)
+                                    };
+                                    ui.label(
+                                        RichText::new(if r.passed { "PASS" } else { "FAIL" })
+                                            .strong()
+                                            .monospace()
+                                            .color(badge_color),
+                                    );
+                                    ui.monospace(&r.series_id);
+                                    ui.label(&r.domain);
+                                    ui.monospace(&r.theoretical_class);
+                                    ui.monospace(format!("{:.3}", r.empirical_work_alpha));
+                                    ui.monospace(format!("{:.4}", r.empirical_work_r2));
+                                    ui.monospace(format!("{:.2}", r.empirical_time_alpha));
+                                    ui.label(&r.detail);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    } else {
+                        ui.label("Click Re-Run Profiler to measure empirical scaling exponents across all 7 domains.");
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Re-Run 7-Domain Profiler").clicked() {
+                            rerun = true;
+                        }
+                        if ui.button("Export Complexity CSV").clicked() {
+                            export_csv = true;
+                        }
+                        if ui.button("Export Complexity JSON").clicked() {
+                            export_json = true;
+                        }
+                    });
+                });
+
+            self.show_complexity_modal = open;
+            if rerun {
+                self.run_complexity_modal();
+            }
+            if export_csv {
+                self.export_complexity_audit_csv();
+            }
+            if export_json {
+                self.export_complexity_audit_json();
+            }
+        }
+
         // 3. F1 Keyboard Shortcuts & CLI Reference Modal
         if self.show_shortcuts_modal {
             let mut open = self.show_shortcuts_modal;
@@ -1211,6 +1396,7 @@ impl PrincipiaApp {
                             ("Space", "Re-dispatch multithreaded Rayon computation"),
                             ("B", "Run 1..N thread scaling benchmark sweep"),
                             ("I", "Run 10-theorem Cross-Domain Invariant & Soundness Audit modal"),
+                            ("C", "Run 7-domain Algorithmic Complexity & Big-O Scaling Profiler modal"),
                             ("F5 / F9", "Quick-Save / Quick-Load SQLite WAL Workset Slot 1"),
                             ("F1 / Esc", "Open Shortcuts Guide / Close active modal"),
                         ] {
@@ -1638,6 +1824,7 @@ impl eframe::App for PrincipiaApp {
             self.show_command_palette = false;
             self.show_bench_modal = false;
             self.show_invariants_modal = false;
+            self.show_complexity_modal = false;
             self.show_shortcuts_modal = false;
             self.show_about_modal = false;
         }
@@ -1674,6 +1861,9 @@ impl eframe::App for PrincipiaApp {
             }
             if ctx.input(|i| i.key_pressed(Key::I)) {
                 self.run_invariants_modal();
+            }
+            if ctx.input(|i| i.key_pressed(Key::C)) {
+                self.run_complexity_modal();
             }
             if ctx.input(|i| i.key_pressed(Key::Num2)) {
                 self.show_3d_mode = false;

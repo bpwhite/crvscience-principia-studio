@@ -3,9 +3,10 @@
 //! Headless Multithreaded CLI (`clap` v4.5) supporting `list`, `run`, `bench`, `digest`, `--skip-hub`, and SVG/OBJ/JSON/CSV Exports.
 
 use crate::digest::{
-    build_cross_domain_digest, convergence_audit_to_csv, convergence_audit_to_json,
-    determinism_audit_to_csv, determinism_audit_to_json, digest_to_csv, digest_to_json,
-    preset_sweep_to_csv, preset_sweep_to_json, run_convergence_audit, run_determinism_audit,
+    build_cross_domain_digest, complexity_audit_to_csv, complexity_audit_to_json,
+    convergence_audit_to_csv, convergence_audit_to_json, determinism_audit_to_csv,
+    determinism_audit_to_json, digest_to_csv, digest_to_json, preset_sweep_to_csv,
+    preset_sweep_to_json, run_complexity_audit, run_convergence_audit, run_determinism_audit,
     run_module_scaling_benchmark, run_preset_sweep_report, run_theorem_invariants_audit,
     scaling_report_to_csv, scaling_report_to_json, theorem_invariants_to_csv,
     theorem_invariants_to_json,
@@ -165,6 +166,18 @@ pub enum CliAction {
         #[arg(long)]
         export_json: Option<PathBuf>,
         /// Export RFC 4180 theorem-invariants audit CSV
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+    /// Run 7-Domain Algorithmic Complexity & Empirical Big-O Scaling Law Profiler (JSON / CSV)
+    Complexity {
+        /// Worker threads (`1..32`, default `4`)
+        #[arg(short, long, default_value_t = 4)]
+        threads: usize,
+        /// Export full complexity profiler JSON
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+        /// Export RFC 4180 complexity profiler CSV
         #[arg(long)]
         export_csv: Option<PathBuf>,
     },
@@ -507,6 +520,54 @@ pub fn run_cli_action(action: CliAction) -> Result<(), String> {
                 return Err(
                     "Theorem invariants audit detected one or more failed mathematical invariants!"
                         .into(),
+                );
+            }
+            Ok(())
+        }
+        CliAction::Complexity {
+            threads,
+            export_json,
+            export_csv,
+        } => {
+            let report = run_complexity_audit(threads);
+            println!(
+                "Principia Studio v{} 7-Domain Algorithmic Complexity & Big-O Profiler: {}/{} PASSED ({:.2} ms) | SHA-256: {}",
+                report.version,
+                report.series_passed,
+                report.series_tested,
+                report.total_elapsed_ms,
+                report.audit_sha256
+            );
+            for r in &report.rows {
+                println!(
+                    "  [{}] {:<16} | {:<19} | {:<18} | work_a={:>6.3} (R2={:.4}) | time_a={:>5.2} | {}",
+                    if r.passed { "PASS" } else { "FAIL" },
+                    r.series_id,
+                    r.domain,
+                    r.theoretical_class,
+                    r.empirical_work_alpha,
+                    r.empirical_work_r2,
+                    r.empirical_time_alpha,
+                    r.detail
+                );
+            }
+            if let Some(json_path) = export_json {
+                let json = complexity_audit_to_json(&report)?;
+                fs::write(&json_path, json).map_err(|e| {
+                    format!("Failed writing complexity JSON to {:?}: {e}", json_path)
+                })?;
+                println!("  [Saved Complexity JSON] {:?}", json_path);
+            }
+            if let Some(csv_path) = export_csv {
+                let csv = complexity_audit_to_csv(&report);
+                fs::write(&csv_path, csv).map_err(|e| {
+                    format!("Failed writing complexity CSV to {:?}: {e}", csv_path)
+                })?;
+                println!("  [Saved Complexity CSV] {:?}", csv_path);
+            }
+            if !report.all_passed {
+                return Err(
+                    "Complexity profiler detected one or more failed scaling laws!".into(),
                 );
             }
             Ok(())
